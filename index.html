@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#22a06b">
+  <title>マイ予約サイト｜24時間ネット予約をかんたん開設</title>
+  <meta name="description" content="業種に合わせて自分の予約サイトを開設。24時間ネット予約・顧客管理・公開範囲管理・LINE共有。">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ===== 読み込み中 ===== -->
+  <div id="loading" class="loading hidden"><div class="spinner"></div><p id="loadingText">読み込み中…</p></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- ===== ヘッダー ===== -->
+  <header class="topbar" id="topbar">
+    <a class="brand" href="./" id="brandLink"><span class="brand-mark">予</span><span class="brand-name" data-appname>マイ予約サイト</span></a>
+    <nav class="topnav hidden" id="topnav">
+      <button class="nav-btn" data-view="dashboard">🏠<span>マイサイト</span></button>
+      <button class="nav-btn" data-view="reservations">📋<span>予約管理</span></button>
+      <button class="nav-btn" data-view="shared">🌐<span>みんなのサイト</span></button>
+      <button class="nav-btn" data-view="myres">🎫<span>自分の予約</span></button>
+      <button class="nav-btn" data-view="settings">⚙️<span>設定</span></button>
+    </nav>
+    <button class="icon-btn" id="guideBtn" title="使い方ガイド">？</button>
+  </header>
+
+  <main id="main">
+    <!-- ===== ランディング＋ログイン ===== -->
+    <section id="view-auth" class="view hidden">
+      <div class="hero">
+        <div class="hero-text">
+          <p class="hero-badge">業種に合わせて自由にアレンジ</p>
+          <h1>あなた専用の<br><span class="accent">予約サイト</span>を、今日から。</h1>
+          <p class="hero-sub">24時間ネット予約・顧客管理・公開範囲の管理まで。写真を撮るだけでAIが予約枠を自動入力します。</p>
+          <ul class="industry-chips">
+            <li>💇 美容室・サロン</li><li>📚 スクール・教室</li><li>🏥 病院・クリニック</li><li>🏨 宿泊施設</li><li>🏕️ アウトドア</li>
+          </ul>
+        </div>
+
+        <div class="auth-card card">
+          <!-- ログイン -->
+          <form id="loginForm" class="auth-pane" autocomplete="on">
+            <h2>ログイン</h2>
+            <label>メールアドレス<input type="email" name="email" required autocomplete="username" inputmode="email"></label>
+            <label>パスワード
+              <div class="pw-wrap"><input type="password" name="password" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div>
+            </label>
+            <button class="btn primary block" type="submit">ログイン</button>
+            <div class="auth-links">
+              <a href="#" data-pane="forgotForm">パスワードを忘れた方</a>
+              <a href="#" data-pane="registerForm">新規会員登録（無料）</a>
+            </div>
+          </form>
+
+          <!-- 会員登録 -->
+          <form id="registerForm" class="auth-pane hidden">
+            <h2>新規会員登録</h2>
+            <label>ニックネーム<input type="text" name="nickname" maxlength="30" required></label>
+            <label>メールアドレス<input type="email" name="email" required inputmode="email"></label>
+            <div class="terms">
+              <h3>⚠️ ご利用にあたっての注意事項・免責事項</h3>
+              <ol>
+                <li>本サービスは予約サイトの作成・予約受付の仕組みを提供するものです。掲載内容・予約内容・料金・サービス提供の責任は各予約サイトの運営者（登録者）にあります。</li>
+                <li>本サービスの利用は<strong>すべて自己責任</strong>でお願いします。システム障害・データ消失・メール不達・AIによる誤った読み取り等により生じた損害について、運営者は一切の責任を負いません。</li>
+                <li>予約・キャンセル・料金・サービス内容などに関するトラブルは、<strong>予約者と予約サイト運営者の当事者間で解決</strong>してください。運営者は仲裁・補償を行いません。</li>
+                <li>個人情報（予約者の氏名・連絡先など）は、予約対応の目的にのみ利用し、適切に管理してください。</li>
+                <li>医療機関などでの利用時は、緊急時の連絡手段を必ず別途ご案内ください。本サービスは緊急連絡には利用できません。</li>
+                <li>法令・公序良俗に反する利用、他人へのなりすましは禁止です。違反時は予告なく利用停止する場合があります。</li>
+              </ol>
+            </div>
+            <label class="check"><input type="checkbox" name="agree" id="agreeCheck"> 上記の注意事項・免責事項・自己責任・当事者間での問題解決に同意します</label>
+            <button class="btn primary block" type="submit" id="registerBtn" disabled>同意して登録（仮パスワードをメール送信）</button>
+            <div class="auth-links"><a href="#" data-pane="loginForm">← ログインへ戻る</a></div>
+          </form>
+
+          <!-- パスワード忘れ -->
+          <form id="forgotForm" class="auth-pane hidden">
+            <h2>パスワードを忘れた方</h2>
+            <p class="muted">登録メールアドレスに仮パスワードを再発行します。ログイン後に新しいパスワードへ変更してください。</p>
+            <label>メールアドレス<input type="email" name="email" required inputmode="email"></label>
+            <button class="btn primary block" type="submit">仮パスワードを再発行</button>
+            <div class="auth-links"><a href="#" data-pane="loginForm">← ログインへ戻る</a></div>
+          </form>
+
+          <!-- 初回パスワード変更 -->
+          <form id="forceChangeForm" class="auth-pane hidden">
+            <h2>本パスワードの設定</h2>
+            <p class="muted">仮パスワードでログインしました。続けるには新しいパスワードを設定してください。</p>
+            <label>仮パスワード
+              <div class="pw-wrap"><input type="password" name="oldPassword" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div>
+            </label>
+            <label>新しいパスワード（英字＋数字 8文字以上）
+              <div class="pw-wrap"><input type="password" name="newPassword" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div>
+            </label>
+            <label>新しいパスワード（確認）
+              <div class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div>
+            </label>
+            <button class="btn primary block" type="submit">パスワードを設定して開始</button>
+          </form>
+
+          <p class="version-label">バージョン <span data-version>v1.0.0</span></p>
+        </div>
+      </div>
+
+      <div class="features">
+        <div class="feature"><span>📷</span><h3>写真からAI登録</h3><p>チラシやメニューを撮るだけで、名前・日時・料金をAIが自動入力。</p></div>
+        <div class="feature"><span>🎙️</span><h3>途切れない音声入力</h3><p>考えながら話しても止まらない。一時停止・再開も自由。</p></div>
+        <div class="feature"><span>🔒</span><h3>公開範囲を細かく</h3><p>非公開・URL公開・会員公開・指定メンバー限定の4段階。</p></div>
+        <div class="feature"><span>💬</span><h3>LINEでそのまま共有</h3><p>作った予約サイトをワンタップでLINEへ送信。</p></div>
+      </div>
+    </section>
+
+    <!-- ===== マイサイト一覧 ===== -->
+    <section id="view-dashboard" class="view hidden">
+      <div class="page-head">
+        <div><h1>マイ予約サイト</h1><p class="muted" id="helloText"></p></div>
+        <button class="btn primary" id="newSiteBtn">＋ 予約サイトを開設</button>
+      </div>
+      <div id="siteList" class="grid"></div>
+    </section>
+
+    <!-- ===== サイト編集 ===== -->
+    <section id="view-editor" class="view hidden">
+      <div class="page-head">
+        <div><button class="btn ghost small" data-view="dashboard">← 一覧へ</button><h1 id="editorTitle">予約サイトの編集</h1></div>
+        <div class="row-gap">
+          <button class="btn ghost" id="previewBtn">👀 プレビュー</button>
+          <button class="btn primary" id="saveSiteBtn">💾 保存</button>
+        </div>
+      </div>
+
+      <div class="tabs" id="editorTabs">
+        <button class="tab active" data-tab="basic">基本情報</button>
+        <button class="tab" data-tab="plans">予約枠</button>
+        <button class="tab" data-tab="media">地図・映像・音声</button>
+        <button class="tab" data-tab="visibility">公開範囲・共有</button>
+      </div>
+
+      <!-- 基本情報 -->
+      <div class="tab-pane card" data-pane="basic">
+        <label>業種テンプレート
+          <select id="siteIndustry"></select>
+        </label>
+        <p class="muted small" id="industryHint"></p>
+        <label>サイト名 <span class="req">必須</span><input id="siteTitle" maxlength="80" placeholder="例：森の小さなキャンプ場"></label>
+        <label>キャッチコピー
+          <div class="input-row"><input id="siteCatch" maxlength="120"><button type="button" class="btn ghost small" data-ai-write="catch">✨AI</button></div>
+        </label>
+        <label>紹介文
+          <div class="voice-field">
+            <textarea id="siteDesc" rows="6" placeholder="お店・施設の紹介、こだわり、アクセスなど"></textarea>
+            <div class="field-tools">
+              <button type="button" class="btn ghost small mic-btn" data-target="siteDesc">🎙️ 音声入力</button>
+              <button type="button" class="btn ghost small" data-ai-write="description">✨ AIで整える</button>
+            </div>
+          </div>
+        </label>
+        <div class="two-col">
+          <label>テーマカラー<input type="color" id="siteColor" value="#22a06b"></label>
+          <label>受付方法
+            <select id="siteAccept">
+              <option value="instant">即時確定</option>
+              <option value="approval">承認制（仮予約→確定）</option>
+            </select>
+          </label>
+        </div>
+        <label>トップ画像
+          <div class="image-pick">
+            <img id="siteHeaderPreview" class="thumb hidden" alt="">
+            <input type="file" accept="image/*" id="siteHeaderFile">
+            <input type="hidden" id="siteHeaderUrl">
+          </div>
+        </label>
+        <label>お問い合わせ先（電話・メールなど）<input id="siteContact" maxlength="300"></label>
+        <label>予約時の注意事項（予約フォームに表示）
+          <textarea id="siteNotice" rows="3" placeholder="例：キャンセルは前日までにご連絡ください"></textarea>
+        </label>
+      </div>
+
+      <!-- 予約枠 -->
+      <div class="tab-pane card hidden" data-pane="plans">
+        <div class="ai-drop" id="aiDrop">
+          <div>
+            <h3>📷 写真からAIで予約枠を作成</h3>
+            <p class="muted small">イベントのチラシ・メニュー表・料金表を撮影またはアップロードすると、Geminiが内容を読み取って入力します。</p>
+          </div>
+          <div class="row-gap">
+            <label class="btn primary file-btn">📸 撮影 / 選択<input type="file" accept="image/*" capture="environment" id="aiImageFile" hidden></label>
+          </div>
+        </div>
+        <div id="aiItems" class="ai-items hidden"></div>
+
+        <form id="planForm" class="plan-form">
+          <h3 id="planFormTitle">予約枠を追加</h3>
+          <input type="hidden" name="planId">
+          <input type="hidden" name="imageUrl">
+          <label><span data-plan-label>プラン名</span> <span class="req">必須</span><input name="name" maxlength="100" required></label>
+          <div class="three-col">
+            <label>日付（空欄＝日付指定なし）<input type="date" name="date"></label>
+            <label>開始<input type="time" name="startTime"></label>
+            <label>終了<input type="time" name="endTime"></label>
+          </div>
+          <div class="three-col">
+            <label>所要時間（分）<input type="number" name="durationMin" min="0" inputmode="numeric"></label>
+            <label>定員（0＝無制限）<input type="number" name="capacity" min="0" inputmode="numeric"></label>
+            <label>料金（円）<input type="number" name="price" min="0" inputmode="numeric"></label>
+          </div>
+          <div id="extraFields" class="two-col"></div>
+          <label>説明
+            <div class="voice-field">
+              <textarea name="description" id="planDesc" rows="3"></textarea>
+              <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="planDesc">🎙️ 音声入力</button></div>
+            </div>
+          </label>
+          <label>画像
+            <div class="image-pick"><img id="planImgPreview" class="thumb hidden" alt=""><input type="file" accept="image/*" id="planImgFile"></div>
+          </label>
+          <label class="check"><input type="checkbox" name="closed"> 受付を停止する</label>
+          <div class="row-gap">
+            <button class="btn primary" type="submit">この予約枠を保存</button>
+            <button class="btn ghost" type="button" id="planResetBtn">クリア</button>
+          </div>
+        </form>
+
+        <h3 class="mt">登録済みの予約枠</h3>
+        <div id="planList" class="plan-list"></div>
+      </div>
+
+      <!-- 地図・映像・音声 -->
+      <div class="tab-pane card hidden" data-pane="media">
+        <label>住所<input id="siteAddress" maxlength="200"></label>
+        <label>地図の検索ワード（空欄なら住所を使用）<input id="siteMapQuery" maxlength="200" placeholder="例：〇〇キャンプ場"></label>
+        <div id="mapPreview" class="map-box"></div>
+        <label>Google Earth Studio 空撮風映像のURL
+          <input id="siteEarth" maxlength="500" placeholder="YouTube / Googleドライブ共有リンク / MP4のURL">
+        </label>
+        <p class="muted small">Earth Studioで書き出した動画をYouTube（限定公開可）またはGoogleドライブにアップし、そのリンクを貼ってください。手順は「使い方」に記載しています。</p>
+        <div id="earthPreview"></div>
+
+        <hr>
+        <h3>🔊 紹介ナレーション（Gemini TTS）</h3>
+        <p class="muted small">サイト情報から紹介文を作って読み上げ音声を作成します。原稿を自分で書いた場合は、その文章をそのまま読み上げます（前置き・指示文は自動で取り除きます）。</p>
+        <label>ナレーション原稿（空欄ならAIが作成）
+          <div class="voice-field">
+            <textarea id="narrationText" rows="4"></textarea>
+            <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="narrationText">🎙️ 音声入力</button></div>
+          </div>
+        </label>
+        <div class="two-col">
+          <label>声
+            <select id="ttsVoice">
+              <option value="Kore">Kore（落ち着いた）</option>
+              <option value="Puck">Puck（明るい）</option>
+              <option value="Aoede">Aoede（やわらか）</option>
+              <option value="Charon">Charon（低め）</option>
+              <option value="Leda">Leda（若々しい）</option>
+            </select>
+          </label>
+          <div class="align-end"><button type="button" class="btn primary block" id="makeNarrationBtn">🎙️ ナレーションを作成</button></div>
+        </div>
+        <audio id="narrationAudio" controls class="hidden block-audio"></audio>
+      </div>
+
+      <!-- 公開範囲・共有 -->
+      <div class="tab-pane card hidden" data-pane="visibility">
+        <h3>公開範囲</h3>
+        <div class="vis-options" id="visOptions">
+          <label class="vis-option"><input type="radio" name="visibility" value="private" checked><div><b>🔒 非公開</b><small>作成者のみ閲覧できます（初期設定）</small></div></label>
+          <label class="vis-option"><input type="radio" name="visibility" value="public"><div><b>🌍 非登録会員へも公開</b><small>URLを知っていれば誰でも閲覧・予約できます</small></div></label>
+          <label class="vis-option"><input type="radio" name="visibility" value="members"><div><b>👥 登録会員へ公開</b><small>ログインしている会員全員が閲覧・予約できます</small></div></label>
+          <label class="vis-option"><input type="radio" name="visibility" value="selected"><div><b>👨‍👩‍👧 指定した登録会員のみ</b><small>家族・友人・グループなど、選んだ会員だけ</small></div></label>
+        </div>
+        <p class="muted small">※公開範囲を変更したら「💾 保存」を押してください。</p>
+
+        <div id="allowPanel" class="allow-panel hidden">
+          <h3>指定公開メンバー</h3>
+          <div class="input-row">
+            <input id="memberSearch" placeholder="ニックネーム or メールアドレスで検索">
+            <button class="btn ghost" id="memberSearchBtn">検索</button>
+          </div>
+          <div id="memberResults" class="member-results"></div>
+          <div class="allow-head">
+            <span id="allowCount" class="muted small"></span>
+            <div class="row-gap">
+              <button class="btn ghost small" id="allowAllOn">全員公開</button>
+              <button class="btn ghost small" id="allowAllOff">全員非公開</button>
+            </div>
+          </div>
+          <ul id="allowList" class="allow-list"></ul>
+        </div>
+
+        <hr>
+        <h3>共有</h3>
+        <div class="share-box">
+          <input id="shareUrl" readonly>
+          <div class="share-btns">
+            <button class="btn line" id="shareLine">LINEで送る</button>
+            <button class="btn ghost" id="shareCopy">URLをコピー</button>
+            <button class="btn ghost" id="shareNative">その他で共有</button>
+          </div>
+          <p class="muted small" id="shareWarn"></p>
+        </div>
+      </div>
+
+      <div class="danger-zone" id="dangerZone">
+        <button class="btn danger small" id="deleteSiteBtn">このサイトを削除</button>
+      </div>
+    </section>
+
+    <!-- ===== 予約管理 ===== -->
+    <section id="view-reservations" class="view hidden">
+      <div class="page-head">
+        <h1>予約管理</h1>
+        <select id="resSiteSelect"></select>
+      </div>
+      <div class="filter-row">
+        <button class="chip active" data-res-filter="all">すべて</button>
+        <button class="chip" data-res-filter="pending">承認待ち</button>
+        <button class="chip" data-res-filter="confirmed">確定</button>
+        <button class="chip" data-res-filter="cancelled">キャンセル</button>
+        <button class="btn ghost small" id="resCsvBtn">⬇ CSV</button>
+      </div>
+      <div id="resList" class="res-list"></div>
+    </section>
+
+    <!-- ===== みんなのサイト ===== -->
+    <section id="view-shared" class="view hidden">
+      <div class="page-head"><h1>みんなの予約サイト</h1></div>
+      <p class="muted">登録会員向け、またはあなたが指定メンバーに入っている予約サイトです。</p>
+      <div id="sharedList" class="grid"></div>
+    </section>
+
+    <!-- ===== 自分の予約 ===== -->
+    <section id="view-myres" class="view hidden">
+      <div class="page-head"><h1>自分の予約</h1></div>
+      <div id="myResList" class="res-list"></div>
+    </section>
+
+    <!-- ===== 設定 ===== -->
+    <section id="view-settings" class="view hidden">
+      <div class="page-head"><h1>設定</h1></div>
+
+      <div class="card">
+        <h2>Gemini（AI）の動作</h2>
+        <h3 class="sub-label">モード</h3>
+        <div class="mode-list" id="modeList">
+          <label class="mode-item"><input type="radio" name="gmode" value="auto"><div><b>自動モード</b><small>ユーザーのニーズに適応</small></div></label>
+          <label class="mode-item"><input type="radio" name="gmode" value="helium" checked><div><b>日々の暮らしをサポート <span class="new">New</span></b><small>ヘリウム</small></div></label>
+          <label class="mode-item"><input type="radio" name="gmode" value="neon"><div><b>詳細な分析</b><small>Neon</small></div></label>
+          <label class="mode-item" id="carbonItem"><input type="radio" name="gmode" value="carbon"><div><b>コードと複雑な作業 <span class="lock">🔒</span></b><small>Carbon</small></div></label>
+        </div>
+        <h3 class="sub-label">思考レベル</h3>
+        <div class="mode-list">
+          <label class="mode-item"><input type="radio" name="glevel" value="low" checked><div><b>低</b><small>高速かつ効率的</small></div></label>
+          <label class="mode-item"><input type="radio" name="glevel" value="standard"><div><b>標準</b><small>バランスを取って詳しく</small></div></label>
+          <label class="mode-item"><input type="radio" name="glevel" value="high"><div><b>高</b><small>徹底的に詳しく</small></div></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>パスワード変更</h2>
+        <form id="changePwForm">
+          <label>現在のパスワード<div class="pw-wrap"><input type="password" name="oldPassword" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div></label>
+          <label>新しいパスワード（英字＋数字 8文字以上）<div class="pw-wrap"><input type="password" name="newPassword" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div></label>
+          <label>新しいパスワード（確認）<div class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></div></label>
+          <button class="btn primary" type="submit">変更する</button>
+        </form>
+      </div>
+
+      <div class="card hidden" id="adminCard">
+        <h2>管理者設定 <span class="badge">管理者のみ</span></h2>
+        <p class="muted small">Gemini APIキーを第1〜第3優先まで登録できます。第1優先がクォータ超過・エラーのときは自動で第2→第3へ切り替わります。入力欄が空のキーは変更されません。</p>
+        <form id="adminForm">
+          <label>GEMINI_API_KEY（第1優先）<span class="muted small" data-mask="GEMINI_API_KEY_1"></span>
+            <div class="pw-wrap"><input type="password" name="GEMINI_API_KEY_1" autocomplete="off"><button type="button" class="pw-toggle" aria-label="表示">👁</button></div></label>
+          <label>GEMINI_API_KEY（第2優先）<span class="muted small" data-mask="GEMINI_API_KEY_2"></span>
+            <div class="pw-wrap"><input type="password" name="GEMINI_API_KEY_2" autocomplete="off"><button type="button" class="pw-toggle" aria-label="表示">👁</button></div></label>
+          <label>GEMINI_API_KEY（第3優先）<span class="muted small" data-mask="GEMINI_API_KEY_3"></span>
+            <div class="pw-wrap"><input type="password" name="GEMINI_API_KEY_3" autocomplete="off"><button type="button" class="pw-toggle" aria-label="表示">👁</button></div></label>
+          <details>
+            <summary>モデル名の設定（上級者向け）</summary>
+            <label>基本モデル GEMINI_MODEL<input name="GEMINI_MODEL" placeholder="gemini-3.8-flash"></label>
+            <label>ヘリウム MODEL_HELIUM<input name="MODEL_HELIUM"></label>
+            <label>Neon MODEL_NEON<input name="MODEL_NEON"></label>
+            <label>Carbon MODEL_CARBON<input name="MODEL_CARBON"></label>
+            <label>TTSモデル TTS_MODEL<input name="TTS_MODEL" placeholder="gemini-2.5-flash-preview-tts"></label>
+            <label>TTS標準の声 TTS_VOICE<input name="TTS_VOICE" placeholder="Kore"></label>
+            <label class="check"><input type="checkbox" name="carbonUnlockedForAll"> Carbonモードを全会員に開放する</label>
+          </details>
+          <button class="btn primary" type="submit">保存</button>
+        </form>
+        <h3 class="mt">最近のAPI呼び出し</h3>
+        <div id="apiLog" class="api-log"></div>
+      </div>
+
+      <div class="card">
+        <button class="btn ghost" id="logoutBtn">ログアウト</button>
+        <p class="version-label">バージョン <span data-version>v1.0.0</span></p>
+      </div>
+    </section>
+
+    <!-- ===== 公開予約ページ ===== -->
+    <section id="view-public" class="view hidden">
+      <div id="publicSite"></div>
+    </section>
+  </main>
+
+  <!-- ===== 音声入力バー ===== -->
+  <div id="voiceBar" class="voice-bar hidden">
+    <span class="rec-dot"></span><span id="voiceStatus">聞き取り中…</span>
+    <span id="voiceInterim" class="voice-interim"></span>
+    <button class="btn small ghost" id="voicePause">⏸ 一時停止</button>
+    <button class="btn small primary" id="voiceStop">■ 終了</button>
+  </div>
+
+  <!-- ===== モーダル ===== -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <button class="modal-close" id="modalClose" aria-label="閉じる">×</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- 使い方ガイド -->
+  <template id="guideTpl">
+    <h2>📖 使い方ガイド</h2>
+    <ol class="guide-steps">
+      <li><b>会員登録</b><p>ニックネームとメールアドレスを入力し、注意事項に同意して登録。メールで届く仮パスワードでログインし、本パスワードを設定します。</p></li>
+      <li><b>予約サイトを開設</b><p>「＋予約サイトを開設」→業種テンプレートを選び、サイト名・紹介文・トップ画像を入力して保存。紹介文は🎙️音声入力や✨AIでも作れます。</p></li>
+      <li><b>予約枠をつくる</b><p>「予約枠」タブで日時・定員・料金を入力。チラシやメニューの写真を📸撮影すると、AIが自動で入力します（内容は必ず確認してください）。</p></li>
+      <li><b>地図・映像・ナレーション</b><p>住所を入れると地図を表示。Google Earth Studioの空撮風動画のURLを貼るとアクセス案内に。ボタン一つで紹介ナレーション音声も作れます。</p></li>
+      <li><b>公開範囲を決める</b><p>最初は🔒非公開。準備ができたら「URLで誰でも」「会員全員」「指定メンバーのみ」から選んで保存します。</p></li>
+      <li><b>LINEで共有</b><p>「公開範囲・共有」タブの「LINEで送る」でそのままお知らせ。URLコピーや他アプリ共有もできます。</p></li>
+      <li><b>予約を受け付ける</b><p>予約が入るとメールでお知らせ。「予約管理」で確定・キャンセル・CSV出力ができます。</p></li>
+    </ol>
+    <details class="guide-more">
+      <summary>🎙️ 音声入力のコツ</summary>
+      <p>話の途中で考え込んでも自動で聞き取りを再開します。区切りたいときは「⏸一時停止」、終わったら「■終了」。Chrome / Safari推奨です。</p>
+    </details>
+    <details class="guide-more">
+      <summary>🌍 Google Earth Studio 映像の作り方</summary>
+      <p>① earth.google.com/studio でプロジェクトを作成（Googleアカウントで利用申請が必要）② 施設の住所を検索し、「Fly To」や「Orbit」テンプレートでカメラを設定 ③ Renderで連番画像または動画を書き出し ④ 動画化してYouTube（限定公開）かGoogleドライブ（リンクを知っている全員が閲覧可）にアップ ⑤ そのURLを「地図・映像・音声」タブに貼り付け。<br>※映像内のGoogle帰属表示（クレジット）は消さずにそのまま残してください。</p>
+    </details>
+    <button class="btn primary block mt" data-close-modal>はじめる</button>
+  </template>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

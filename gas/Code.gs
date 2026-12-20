@@ -1,0 +1,1076 @@
+/**
+ * マイ予約サイト（RESERVA風 マルチテナント予約管理）— GASバックエンド Code.gs
+ *
+ * 構成：GitHub Pages(フロント) → fetch(POST, text/plain) → このGAS → スプレッドシート / Drive / Gemini
+ * スプレッドシートはスクリプトプロパティ SPREADSHEET_ID で指定します（スタンドアロンGAS推奨）。
+ * 初回は setup() を一度実行してください（SPREADSHEET_ID未設定ならシートを新規作成して自動登録）。
+ * ※コードを変更したら「デプロイを管理 → 編集 → 新バージョン」で再デプロイが必要です。
+ */
+
+const APP_NAME = 'マイ予約サイト';
+const APP_VERSION = '1.0.0';
+const PROPS = PropertiesService.getScriptProperties();
+const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
+const TZ = 'Asia/Tokyo';
+
+const HEADERS = {
+  Users: ['userId', 'email', 'nickname', 'passHash', 'salt', 'mustChange', 'role', 'status', 'agreedAt', 'createdAt', 'lastLogin'],
+  Sites: ['siteId', 'ownerId', 'title', 'industry', 'catchCopy', 'description', 'themeColor', 'headerImageUrl',
+    'address', 'mapQuery', 'earthVideoUrl', 'narrationFileId', 'narrationText', 'contact', 'visibility', 'acceptMode',
+    'notice', 'createdAt', 'updatedAt'],
+  Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
+    'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt'],
+  Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt'],
+  AllowList: ['siteId', 'userId', 'enabled', 'addedAt'],
+  ApiLog: ['time', 'keySlot', 'model', 'purpose', 'status', 'message']
+};
+
+/* =========================================================
+ * エントリポイント
+ * ========================================================= */
+function doGet() {
+  return json_({ ok: true, data: { app: APP_NAME, version: APP_VERSION } });
+}
+
+function doPost(e) {
+  let req = {};
+  try {
+    req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return json_({ ok: false, error: 'リクエスト形式が不正です' });
+  }
+  try {
+    const fn = ROUTES[req.action];
+    if (!fn) throw new Error('不明な操作です: ' + req.action);
+    return json_({ ok: true, data: fn(req) });
+  } catch (err) {
+    return json_({ ok: false, error: String((err && err.message) || err) });
+  }
+}
+
+const ROUTES = {
+  // 公開
+  getAppInfo: getAppInfo,
+  register: register,
+  login: login,
+  forgotPassword: forgotPassword,
+  getSite: getSite,
+  reserve: reserve,
+  getAudio: getAudio,
+  // 認証済み
+  me: me,
+  logout: logout,
+  changePassword: changePassword,
+  listMySites: listMySites,
+  saveSite: saveSite,
+  deleteSite: deleteSite,
+  savePlan: savePlan,
+  deletePlan: deletePlan,
+  listReservations: listReservations,
+  updateReservation: updateReservation,
+  myReservations: myReservations,
+  cancelMyReservation: cancelMyReservation,
+  listSharedSites: listSharedSites,
+  searchMembers: searchMembers,
+  listAllow: listAllow,
+  setAllow: setAllow,
+  removeAllow: removeAllow,
+  uploadImage: uploadImage,
+  aiExtract: aiExtract,
+  aiNarration: aiNarration,
+  aiWrite: aiWrite,
+  // 管理者
+  getAdminSettings: getAdminSettings,
+  saveAdminSettings: saveAdminSettings
+};
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* =========================================================
+ * 初期セットアップ（エディタから1回実行）
+ * ========================================================= */
+function setup() {
+  // ① スプレッドシートID（スクリプトプロパティ SPREADSHEET_ID）
+  let id = PROPS.getProperty('SPREADSHEET_ID');
+  if (id) {
+    SpreadsheetApp.openById(id); // IDが正しいか確認（誤りならここでエラー）
+  } else {
+    const active = SpreadsheetApp.getActiveSpreadsheet(); // コンテナバインドの場合
+    const ss = active || SpreadsheetApp.create(APP_NAME + '_DB');
+    id = ss.getId();
+    PROPS.setProperty('SPREADSHEET_ID', id);
+  }
+  // ② シート作成
+  Object.keys(HEADERS).forEach(function (name) { sh_(name); });
+  const def = ss_().getSheetByName('シート1') || ss_().getSheetByName('Sheet1');
+  if (def && def.getLastRow() === 0 && ss_().getSheets().length > 1) ss_().deleteSheet(def);
+  // ③ PEPPER・Driveフォルダ
+  if (!PROPS.getProperty('PEPPER')) PROPS.setProperty('PEPPER', Utilities.getUuid() + Utilities.getUuid());
+  if (!PROPS.getProperty('DRIVE_FOLDER_ID')) {
+    const f = DriveApp.createFolder(APP_NAME + '_files');
+    PROPS.setProperty('DRIVE_FOLDER_ID', f.getId());
+  }
+  // 権限承認を通すためのダミー呼び出し
+  UrlFetchApp.getRequest('https://generativelanguage.googleapis.com/');
+  Logger.log('セットアップ完了\nSPREADSHEET_ID=' + id + '\nURL=' + ss_().getUrl() +
+    '\nDRIVE_FOLDER_ID=' + PROPS.getProperty('DRIVE_FOLDER_ID'));
+}
+
+/* =========================================================
+ * シート操作ヘルパー
+ * ========================================================= */
+let SS_CACHE_ = null;
+/** スプレッドシートはスクリプトプロパティ SPREADSHEET_ID で指定 */
+function ss_() {
+  if (SS_CACHE_) return SS_CACHE_;
+  const id = PROPS.getProperty('SPREADSHEET_ID');
+  if (!id) throw new Error('スクリプトプロパティ SPREADSHEET_ID が未設定です（setup() を実行してください）');
+  SS_CACHE_ = SpreadsheetApp.openById(id);
+  return SS_CACHE_;
+}
+
+function sh_(name) {
+  const s = ss_();
+  let sh = s.getSheetByName(name);
+  if (!sh) {
+    sh = s.insertSheet(name);
+    sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]).setFontWeight('bold').setBackground('#e6f4ec');
+    sh.setFrozenRows(1);
+    sh.getRange('A:Z').setNumberFormat('@'); // 日付・時刻の自動変換を防ぐ
+  }
+  return sh;
+}
+
+function rows_(name) {
+  const sh = sh_(name);
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const h = HEADERS[name];
+  const v = sh.getRange(2, 1, last - 1, h.length).getValues();
+  return v.map(function (r, i) {
+    const o = { _row: i + 2 };
+    h.forEach(function (k, j) {
+      let x = r[j];
+      if (x instanceof Date) x = Utilities.formatDate(x, TZ, k === 'date' ? 'yyyy-MM-dd' : (/Time$/.test(k) ? 'HH:mm' : "yyyy-MM-dd'T'HH:mm:ss"));
+      o[k] = x;
+    });
+    return o;
+  });
+}
+
+function append_(name, obj) {
+  const sh = sh_(name);
+  const row = HEADERS[name].map(function (k) { return obj[k] === undefined || obj[k] === null ? '' : String(obj[k]); });
+  sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+}
+
+function update_(name, rowNum, obj) {
+  const sh = sh_(name);
+  const h = HEADERS[name];
+  const rg = sh.getRange(rowNum, 1, 1, h.length);
+  const cur = rg.getValues()[0];
+  const next = h.map(function (k, j) { return obj[k] === undefined ? cur[j] : String(obj[k] === null ? '' : obj[k]); });
+  rg.setNumberFormat('@').setValues([next]);
+}
+
+function deleteRow_(name, rowNum) { sh_(name).deleteRow(rowNum); }
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function now_() { return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss"); }
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function id_(prefix) { return prefix + Date.now().toString(36) + Utilities.getUuid().slice(0, 6); }
+function bool_(v) { return String(v).toLowerCase() === 'true'; }
+function norm_(email) { return String(email || '').trim().toLowerCase(); }
+function str_(v, max) { return String(v === undefined || v === null ? '' : v).trim().slice(0, max || 2000); }
+function num_(v, def) { const n = Number(v); return isFinite(n) ? n : (def || 0); }
+
+/* =========================================================
+ * 認証
+ * ========================================================= */
+function hash_(pass, salt) {
+  let pepper = PROPS.getProperty('PEPPER');
+  if (!pepper) { pepper = Utilities.getUuid() + Utilities.getUuid(); PROPS.setProperty('PEPPER', pepper); }
+  let h = salt + ':' + pass + ':' + pepper;
+  for (let i = 0; i < 100; i++) {
+    h = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, h + salt, Utilities.Charset.UTF_8));
+  }
+  return h;
+}
+
+function tempPass_() {
+  const c = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Date.now());
+  let s = '';
+  for (let i = 0; i < 10; i++) s += c[(bytes[i] + 256) % c.length];
+  return s;
+}
+
+function validPass_(p) {
+  return typeof p === 'string' && p.length >= 8 && /[A-Za-z]/.test(p) && /[0-9]/.test(p);
+}
+
+function findUserByEmail_(email) { return rows_('Users').filter(function (u) { return u.email === email; })[0] || null; }
+function findUser_(userId) { return rows_('Users').filter(function (u) { return u.userId === userId; })[0] || null; }
+
+function isAdmin_(u) {
+  if (!u) return false;
+  if (u.role === 'admin') return true;
+  const list = (PROPS.getProperty('ADMIN_EMAILS') || '').split(',').map(norm_).filter(String);
+  return list.indexOf(u.email) >= 0;
+}
+
+function publicUser_(u) {
+  return {
+    userId: u.userId, email: u.email, nickname: u.nickname,
+    mustChange: bool_(u.mustChange), isAdmin: isAdmin_(u),
+    carbonUnlocked: isAdmin_(u) || bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL'))
+  };
+}
+
+/** セッション取得。required=false ならログインしていなくても null を返す */
+function session_(req, required) {
+  const cache = CacheService.getScriptCache();
+  const t = req.token;
+  const uid = t ? cache.get('s_' + t) : null;
+  if (!uid) {
+    if (required) throw new Error('ログインが必要です（時間が経った場合は再ログインしてください）');
+    return null;
+  }
+  const u = findUser_(uid);
+  if (!u || u.status === 'disabled') {
+    if (required) throw new Error('このアカウントは利用できません');
+    return null;
+  }
+  cache.put('s_' + t, uid, SESSION_TTL);
+  return u;
+}
+
+/** 通常操作用：パスワード変更が済んでいない場合は拒否 */
+function auth_(req) {
+  const u = session_(req, true);
+  if (bool_(u.mustChange)) throw new Error('パスワードの変更が必要です');
+  return u;
+}
+
+function sendMail_(to, subject, body) {
+  try {
+    MailApp.sendEmail({ to: to, subject: subject, body: body, name: APP_NAME });
+    return true;
+  } catch (e) {
+    console.warn('mail error: ' + e);
+    return false;
+  }
+}
+
+function getAppInfo() {
+  return { name: APP_NAME, version: APP_VERSION };
+}
+
+function register(req) {
+  const email = norm_(req.email);
+  const nickname = str_(req.nickname, 30);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('メールアドレスの形式が正しくありません');
+  if (!nickname) throw new Error('ニックネームを入力してください');
+  if (req.agree !== true) throw new Error('注意事項・免責事項への同意が必要です');
+
+  return withLock_(function () {
+    if (findUserByEmail_(email)) throw new Error('このメールアドレスは既に登録されています');
+    const temp = tempPass_();
+    const salt = Utilities.getUuid();
+    const userId = id_('U');
+    append_('Users', {
+      userId: userId, email: email, nickname: nickname, passHash: hash_(temp, salt), salt: salt,
+      mustChange: 'true', role: 'member', status: 'active', agreedAt: now_(), createdAt: now_(), lastLogin: ''
+    });
+    const mailed = sendMail_(email, '【' + APP_NAME + '】仮パスワードのお知らせ',
+      nickname + ' 様\n\n' + APP_NAME + 'へのご登録ありがとうございます。\n\n仮パスワード： ' + temp +
+      '\n\n初回ログイン後、本パスワードへの変更をお願いします。\n※このメールに心当たりがない場合は破棄してください。');
+    const res = { message: mailed ? '仮パスワードをメールで送信しました。' : 'メール送信に失敗しました。管理者にお問い合わせください。' };
+    if (bool_(PROPS.getProperty('SHOW_TEMP_PASSWORD'))) res.tempPassword = temp; // テスト用
+    return res;
+  });
+}
+
+function login(req) {
+  const email = norm_(req.email);
+  const cache = CacheService.getScriptCache();
+  const fk = 'f_' + Utilities.base64EncodeWebSafe(email);
+  const fails = num_(cache.get(fk), 0);
+  if (fails >= 5) throw new Error('ログイン失敗が続いたため15分間ロックしています');
+
+  const u = findUserByEmail_(email);
+  if (!u || u.status === 'disabled' || hash_(String(req.password || ''), u.salt) !== u.passHash) {
+    cache.put(fk, String(fails + 1), 900);
+    throw new Error('メールアドレスまたはパスワードが違います');
+  }
+  cache.remove(fk);
+  const token = Utilities.getUuid() + Utilities.getUuid().slice(0, 8);
+  cache.put('s_' + token, u.userId, SESSION_TTL);
+  update_('Users', u._row, { lastLogin: now_() });
+  return { token: token, user: publicUser_(u) };
+}
+
+function me(req) { return publicUser_(session_(req, true)); }
+
+function logout(req) {
+  if (req.token) CacheService.getScriptCache().remove('s_' + req.token);
+  return { message: 'ログアウトしました' };
+}
+
+function changePassword(req) {
+  const u = session_(req, true);
+  if (hash_(String(req.oldPassword || ''), u.salt) !== u.passHash) throw new Error('現在のパスワード（仮パスワード）が違います');
+  if (!validPass_(req.newPassword)) throw new Error('新しいパスワードは英字と数字を含む8文字以上にしてください');
+  if (req.newPassword === req.oldPassword) throw new Error('現在と異なるパスワードを設定してください');
+  const salt = Utilities.getUuid();
+  update_('Users', u._row, { passHash: hash_(req.newPassword, salt), salt: salt, mustChange: 'false' });
+  const nu = findUser_(u.userId);
+  return { message: 'パスワードを変更しました', user: publicUser_(nu) };
+}
+
+function forgotPassword(req) {
+  const email = norm_(req.email);
+  const generic = { message: 'ご登録のメールアドレス宛に仮パスワードを送信しました（登録がない場合は届きません）。' };
+  const cache = CacheService.getScriptCache();
+  const rk = 'r_' + Utilities.base64EncodeWebSafe(email);
+  if (cache.get(rk)) return generic; // 連続リクエスト抑止（5分）
+  withLock_(function () {
+    const u = findUserByEmail_(email);
+    if (!u || u.status === 'disabled') return;
+    const temp = tempPass_();
+    const salt = Utilities.getUuid();
+    update_('Users', u._row, { passHash: hash_(temp, salt), salt: salt, mustChange: 'true' });
+    sendMail_(email, '【' + APP_NAME + '】仮パスワード再発行のお知らせ',
+      u.nickname + ' 様\n\n仮パスワードを再発行しました。\n\n仮パスワード： ' + temp +
+      '\n\nログイン後、新しいパスワードへの変更をお願いします。\n※お心当たりのない場合は、このメールを破棄してください。');
+    if (bool_(PROPS.getProperty('SHOW_TEMP_PASSWORD'))) generic.tempPassword = temp;
+  });
+  cache.put(rk, '1', 300);
+  return generic;
+}
+
+/* =========================================================
+ * 予約サイト
+ * ========================================================= */
+const VISIBILITY = ['private', 'public', 'members', 'selected'];
+
+function findSite_(siteId) { return rows_('Sites').filter(function (s) { return s.siteId === siteId; })[0] || null; }
+
+function ownSite_(siteId, user) {
+  const s = findSite_(siteId);
+  if (!s) throw new Error('予約サイトが見つかりません');
+  if (s.ownerId !== user.userId && !isAdmin_(user)) throw new Error('このサイトを編集する権限がありません');
+  return s;
+}
+
+function isAllowed_(siteId, userId) {
+  return rows_('AllowList').some(function (a) { return a.siteId === siteId && a.userId === userId && bool_(a.enabled); });
+}
+
+function canView_(site, user) {
+  if (user && (site.ownerId === user.userId || isAdmin_(user))) return true;
+  switch (site.visibility) {
+    case 'public': return true;
+    case 'members': return !!user;
+    case 'selected': return !!user && isAllowed_(site.siteId, user.userId);
+    default: return false;
+  }
+}
+
+function siteOut_(s) {
+  const o = {};
+  HEADERS.Sites.forEach(function (k) { o[k] = s[k]; });
+  return o;
+}
+
+function planOut_(p, used) {
+  let extra = {};
+  try { extra = p.extra ? JSON.parse(p.extra) : {}; } catch (e) { extra = {}; }
+  const cap = num_(p.capacity, 0);
+  return {
+    planId: p.planId, siteId: p.siteId, name: p.name, date: p.date, startTime: p.startTime, endTime: p.endTime,
+    durationMin: num_(p.durationMin, 0), capacity: cap, price: num_(p.price, 0), imageUrl: p.imageUrl,
+    description: p.description, extra: extra, status: p.status || 'open',
+    reserved: used || 0, remaining: cap > 0 ? Math.max(0, cap - (used || 0)) : null
+  };
+}
+
+function usedMap_(siteId) {
+  const m = {};
+  rows_('Reservations').forEach(function (r) {
+    if (r.siteId === siteId && r.status !== 'cancelled' && r.status !== 'rejected') m[r.planId] = (m[r.planId] || 0) + num_(r.count, 1);
+  });
+  return m;
+}
+
+function listMySites(req) {
+  const u = auth_(req);
+  const plans = rows_('Plans');
+  const res = rows_('Reservations');
+  return rows_('Sites').filter(function (s) { return s.ownerId === u.userId; }).map(function (s) {
+    const o = siteOut_(s);
+    o.planCount = plans.filter(function (p) { return p.siteId === s.siteId; }).length;
+    o.pendingCount = res.filter(function (r) { return r.siteId === s.siteId && r.status === 'pending'; }).length;
+    o.reservationCount = res.filter(function (r) { return r.siteId === s.siteId && r.status !== 'cancelled'; }).length;
+    return o;
+  }).sort(function (a, b) { return String(b.updatedAt).localeCompare(String(a.updatedAt)); });
+}
+
+function saveSite(req) {
+  const u = auth_(req);
+  const d = req.site || {};
+  const vis = VISIBILITY.indexOf(d.visibility) >= 0 ? d.visibility : 'private';
+  const data = {
+    title: str_(d.title, 80), industry: str_(d.industry, 20) || 'other', catchCopy: str_(d.catchCopy, 120),
+    description: str_(d.description, 5000), themeColor: /^#[0-9a-fA-F]{6}$/.test(d.themeColor || '') ? d.themeColor : '#22a06b',
+    headerImageUrl: str_(d.headerImageUrl, 500), address: str_(d.address, 200), mapQuery: str_(d.mapQuery, 200),
+    earthVideoUrl: str_(d.earthVideoUrl, 500), contact: str_(d.contact, 300), visibility: vis,
+    acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_()
+  };
+  if (!data.title) throw new Error('サイト名を入力してください');
+  return withLock_(function () {
+    if (d.siteId) {
+      const s = ownSite_(d.siteId, u);
+      update_('Sites', s._row, data);
+      return siteOut_(findSite_(d.siteId));
+    }
+    const count = rows_('Sites').filter(function (s) { return s.ownerId === u.userId; }).length;
+    const max = num_(PROPS.getProperty('MAX_SITES_PER_USER'), 10);
+    if (count >= max && !isAdmin_(u)) throw new Error('作成できるサイトは' + max + '件までです');
+    data.siteId = id_('S');
+    data.ownerId = u.userId;
+    data.visibility = 'private'; // 新規作成時は必ず非公開
+    data.createdAt = now_();
+    append_('Sites', data);
+    return siteOut_(findSite_(data.siteId));
+  });
+}
+
+function deleteSite(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const s = ownSite_(req.siteId, u);
+    ['Plans', 'Reservations', 'AllowList'].forEach(function (name) {
+      rows_(name).filter(function (r) { return r.siteId === s.siteId; })
+        .sort(function (a, b) { return b._row - a._row; })
+        .forEach(function (r) { deleteRow_(name, r._row); });
+    });
+    deleteRow_('Sites', s._row);
+    return { message: '削除しました' };
+  });
+}
+
+/** 予約サイト表示（公開範囲チェックあり） */
+function getSite(req) {
+  const user = session_(req, false);
+  const s = findSite_(req.siteId);
+  if (!s) throw new Error('予約サイトが見つかりません');
+  if (!canView_(s, user)) {
+    if (!user && (s.visibility === 'members' || s.visibility === 'selected')) {
+      return { needLogin: true, title: s.title, visibility: s.visibility };
+    }
+    throw new Error('このページは公開されていないか、閲覧する権限がありません');
+  }
+  const isOwner = !!user && (s.ownerId === user.userId || isAdmin_(user));
+  const used = usedMap_(s.siteId);
+  const today = today_();
+  const plans = rows_('Plans').filter(function (p) {
+    if (p.siteId !== s.siteId) return false;
+    if (isOwner) return true;
+    return p.status !== 'closed' && (!p.date || p.date >= today);
+  }).map(function (p) { return planOut_(p, used[p.planId]); })
+    .sort(function (a, b) { return (String(a.date) + a.startTime).localeCompare(String(b.date) + b.startTime); });
+  const owner = findUser_(s.ownerId);
+  return {
+    site: siteOut_(s), plans: plans, isOwner: isOwner,
+    ownerName: owner ? owner.nickname : '', me: user ? publicUser_(user) : null
+  };
+}
+
+/** 自分が閲覧できる他人のサイト（登録会員公開・指定会員公開） */
+function listSharedSites(req) {
+  const u = auth_(req);
+  const allow = rows_('AllowList').filter(function (a) { return a.userId === u.userId && bool_(a.enabled); })
+    .map(function (a) { return a.siteId; });
+  const users = rows_('Users');
+  return rows_('Sites').filter(function (s) {
+    if (s.ownerId === u.userId) return false;
+    return s.visibility === 'members' || s.visibility === 'public' || (s.visibility === 'selected' && allow.indexOf(s.siteId) >= 0);
+  }).map(function (s) {
+    const o = users.filter(function (x) { return x.userId === s.ownerId; })[0];
+    return { siteId: s.siteId, title: s.title, industry: s.industry, catchCopy: s.catchCopy, headerImageUrl: s.headerImageUrl,
+      themeColor: s.themeColor, visibility: s.visibility, ownerName: o ? o.nickname : '', updatedAt: s.updatedAt };
+  }).sort(function (a, b) { return String(b.updatedAt).localeCompare(String(a.updatedAt)); });
+}
+
+/* =========================================================
+ * 予約枠（プラン）
+ * ========================================================= */
+function savePlan(req) {
+  const u = auth_(req);
+  const d = req.plan || {};
+  return withLock_(function () {
+    const s = ownSite_(d.siteId, u);
+    const data = {
+      siteId: s.siteId, name: str_(d.name, 100), date: /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? d.date : '',
+      startTime: /^\d{2}:\d{2}$/.test(d.startTime || '') ? d.startTime : '',
+      endTime: /^\d{2}:\d{2}$/.test(d.endTime || '') ? d.endTime : '',
+      durationMin: Math.max(0, Math.round(num_(d.durationMin, 0))), capacity: Math.max(0, Math.round(num_(d.capacity, 0))),
+      price: Math.max(0, Math.round(num_(d.price, 0))), imageUrl: str_(d.imageUrl, 500), description: str_(d.description, 3000),
+      extra: JSON.stringify(d.extra || {}), status: d.status === 'closed' ? 'closed' : 'open', updatedAt: now_()
+    };
+    if (!data.name) throw new Error('プラン名（予約枠名）を入力してください');
+    if (d.planId) {
+      const p = rows_('Plans').filter(function (x) { return x.planId === d.planId && x.siteId === s.siteId; })[0];
+      if (!p) throw new Error('予約枠が見つかりません');
+      update_('Plans', p._row, data);
+      update_('Sites', s._row, { updatedAt: now_() });
+      return { planId: d.planId };
+    }
+    data.planId = id_('P');
+    data.createdAt = now_();
+    append_('Plans', data);
+    update_('Sites', s._row, { updatedAt: now_() });
+    return { planId: data.planId };
+  });
+}
+
+function deletePlan(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const p = rows_('Plans').filter(function (x) { return x.planId === req.planId; })[0];
+    if (!p) throw new Error('予約枠が見つかりません');
+    ownSite_(p.siteId, u);
+    deleteRow_('Plans', p._row);
+    return { message: '削除しました' };
+  });
+}
+
+/* =========================================================
+ * 予約
+ * ========================================================= */
+function reserve(req) {
+  const user = session_(req, false);
+  if (user && bool_(user.mustChange)) throw new Error('パスワードの変更が必要です');
+  const d = req.reservation || {};
+  return withLock_(function () {
+    const s = findSite_(d.siteId);
+    if (!s || !canView_(s, user)) throw new Error('この予約サイトでは予約できません');
+    const p = rows_('Plans').filter(function (x) { return x.planId === d.planId && x.siteId === s.siteId; })[0];
+    if (!p || p.status === 'closed') throw new Error('この予約枠は受付を終了しています');
+    if (p.date && p.date < today_()) throw new Error('過去の日付の予約枠です');
+
+    const count = Math.max(1, Math.round(num_(d.count, 1)));
+    const cap = num_(p.capacity, 0);
+    if (cap > 0) {
+      const used = usedMap_(s.siteId)[p.planId] || 0;
+      if (used + count > cap) throw new Error('空きが不足しています（残り' + Math.max(0, cap - used) + '）');
+    }
+    const name = str_(d.name, 50) || (user ? user.nickname : '');
+    const email = norm_(d.email) || (user ? user.email : '');
+    if (!name) throw new Error('お名前を入力してください');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('連絡用メールアドレスを入力してください');
+    if (d.agree !== true) throw new Error('注意事項への同意が必要です');
+
+    const r = {
+      resId: id_('R'), siteId: s.siteId, planId: p.planId, userId: user ? user.userId : '', name: name, email: email,
+      phone: str_(d.phone, 30), count: count, memo: str_(d.memo, 1000),
+      status: s.acceptMode === 'approval' ? 'pending' : 'confirmed', createdAt: now_(), updatedAt: now_()
+    };
+    append_('Reservations', r);
+
+    const when = [p.date, p.startTime && (p.startTime + (p.endTime ? '〜' + p.endTime : ''))].filter(String).join(' ');
+    const statusText = r.status === 'pending' ? '仮予約（主催者の承認待ち）' : '予約確定';
+    sendMail_(email, '【' + s.title + '】ご予約を受け付けました',
+      name + ' 様\n\n以下の内容で受け付けました（' + statusText + '）。\n\n' +
+      '予約サイト：' + s.title + '\nプラン：' + p.name + '\n日時：' + (when || '—') + '\n人数：' + count +
+      '\n\n' + (s.contact ? 'お問い合わせ：' + s.contact + '\n\n' : '') +
+      '※予約に関するやり取り・トラブルは、利用者と予約サイト運営者の当事者間で解決してください。');
+    const owner = findUser_(s.ownerId);
+    if (owner) {
+      sendMail_(owner.email, '【' + APP_NAME + '】新しい予約：' + s.title,
+        '「' + s.title + '」に新しい予約が入りました。\n\nプラン：' + p.name + '\n日時：' + (when || '—') +
+        '\nお名前：' + name + '\n人数：' + count + '\n状態：' + statusText + '\n\nアプリの「予約管理」から確認できます。');
+    }
+    return { resId: r.resId, status: r.status, message: statusText + 'で受け付けました' };
+  });
+}
+
+function listReservations(req) {
+  const u = auth_(req);
+  const s = ownSite_(req.siteId, u);
+  const plans = {};
+  rows_('Plans').forEach(function (p) { if (p.siteId === s.siteId) plans[p.planId] = p; });
+  return rows_('Reservations').filter(function (r) { return r.siteId === s.siteId; }).map(function (r) {
+    const p = plans[r.planId] || {};
+    return { resId: r.resId, planId: r.planId, planName: p.name || '(削除済の枠)', date: p.date || '', startTime: p.startTime || '',
+      name: r.name, email: r.email, phone: r.phone, count: num_(r.count, 1), memo: r.memo, status: r.status, createdAt: r.createdAt };
+  }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+}
+
+function updateReservation(req) {
+  const u = auth_(req);
+  const ok = ['pending', 'confirmed', 'cancelled', 'rejected', 'done'];
+  if (ok.indexOf(req.status) < 0) throw new Error('状態が不正です');
+  return withLock_(function () {
+    const r = rows_('Reservations').filter(function (x) { return x.resId === req.resId; })[0];
+    if (!r) throw new Error('予約が見つかりません');
+    const s = ownSite_(r.siteId, u);
+    update_('Reservations', r._row, { status: req.status, updatedAt: now_() });
+    if (req.notify) {
+      const label = { confirmed: '予約が確定しました', cancelled: '予約がキャンセルされました', rejected: '予約をお受けできませんでした', done: 'ご利用ありがとうございました', pending: '予約を確認中です' }[req.status];
+      sendMail_(r.email, '【' + s.title + '】' + label, r.name + ' 様\n\n' + label + '。\n\n予約サイト：' + s.title + (s.contact ? '\nお問い合わせ：' + s.contact : ''));
+    }
+    return { message: '更新しました' };
+  });
+}
+
+function myReservations(req) {
+  const u = auth_(req);
+  const sites = {}, plans = {};
+  rows_('Sites').forEach(function (s) { sites[s.siteId] = s; });
+  rows_('Plans').forEach(function (p) { plans[p.planId] = p; });
+  return rows_('Reservations').filter(function (r) { return r.userId === u.userId || r.email === u.email; }).map(function (r) {
+    const s = sites[r.siteId] || {}, p = plans[r.planId] || {};
+    return { resId: r.resId, siteId: r.siteId, siteTitle: s.title || '(削除済)', planName: p.name || '(削除済)', date: p.date || '',
+      startTime: p.startTime || '', count: num_(r.count, 1), status: r.status, createdAt: r.createdAt };
+  }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+}
+
+function cancelMyReservation(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const r = rows_('Reservations').filter(function (x) { return x.resId === req.resId; })[0];
+    if (!r || (r.userId !== u.userId && r.email !== u.email)) throw new Error('予約が見つかりません');
+    update_('Reservations', r._row, { status: 'cancelled', updatedAt: now_() });
+    const s = findSite_(r.siteId);
+    const owner = s && findUser_(s.ownerId);
+    if (owner) sendMail_(owner.email, '【' + APP_NAME + '】予約キャンセル：' + s.title, r.name + ' 様の予約がキャンセルされました。');
+    return { message: 'キャンセルしました' };
+  });
+}
+
+/* =========================================================
+ * 指定会員（限定公開）管理
+ * ========================================================= */
+function maskEmail_(e) {
+  const p = String(e).split('@');
+  return p[0].slice(0, 2) + '***@' + (p[1] || '');
+}
+
+function searchMembers(req) {
+  const u = auth_(req);
+  const q = String(req.q || '').trim().toLowerCase();
+  if (q.length < 2) throw new Error('2文字以上で検索してください');
+  return rows_('Users').filter(function (x) {
+    if (x.userId === u.userId || x.status === 'disabled') return false;
+    return x.email === q || String(x.nickname).toLowerCase().indexOf(q) >= 0;
+  }).slice(0, 20).map(function (x) { return { userId: x.userId, nickname: x.nickname, emailMasked: maskEmail_(x.email) }; });
+}
+
+function listAllow(req) {
+  const u = auth_(req);
+  const s = ownSite_(req.siteId, u);
+  const users = {};
+  rows_('Users').forEach(function (x) { users[x.userId] = x; });
+  return rows_('AllowList').filter(function (a) { return a.siteId === s.siteId; }).map(function (a) {
+    const x = users[a.userId] || {};
+    return { userId: a.userId, nickname: x.nickname || '(退会)', emailMasked: x.email ? maskEmail_(x.email) : '', enabled: bool_(a.enabled), addedAt: a.addedAt };
+  });
+}
+
+function setAllow(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const s = ownSite_(req.siteId, u);
+    const ids = Array.isArray(req.userIds) ? req.userIds : [req.userId];
+    const enabled = req.enabled !== false;
+    const list = rows_('AllowList');
+    ids.filter(String).forEach(function (uid) {
+      if (!findUser_(uid)) return;
+      const a = list.filter(function (x) { return x.siteId === s.siteId && x.userId === uid; })[0];
+      if (a) update_('AllowList', a._row, { enabled: String(enabled) });
+      else append_('AllowList', { siteId: s.siteId, userId: uid, enabled: String(enabled), addedAt: now_() });
+    });
+    return { message: '更新しました' };
+  });
+}
+
+function removeAllow(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const s = ownSite_(req.siteId, u);
+    const a = rows_('AllowList').filter(function (x) { return x.siteId === s.siteId && x.userId === req.userId; })[0];
+    if (a) deleteRow_('AllowList', a._row);
+    return { message: '一覧から外しました' };
+  });
+}
+
+/* =========================================================
+ * Google Drive 保存
+ * ========================================================= */
+function folder_(sub) {
+  let id = PROPS.getProperty('DRIVE_FOLDER_ID');
+  let root;
+  try { root = id ? DriveApp.getFolderById(id) : null; } catch (e) { root = null; }
+  if (!root) { root = DriveApp.createFolder(APP_NAME + '_files'); PROPS.setProperty('DRIVE_FOLDER_ID', root.getId()); }
+  if (!sub) return root;
+  const it = root.getFoldersByName(sub);
+  return it.hasNext() ? it.next() : root.createFolder(sub);
+}
+
+function saveBlob_(blob, sub, share) {
+  const f = folder_(sub).createFile(blob);
+  if (share) {
+    try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { console.warn('share failed: ' + e); }
+  }
+  return f;
+}
+
+function imgUrl_(fileId) { return 'https://lh3.googleusercontent.com/d/' + fileId; }
+
+function uploadImage(req) {
+  const u = auth_(req);
+  const mime = String(req.mimeType || 'image/jpeg');
+  if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) throw new Error('画像ファイル（JPEG/PNG/WebP/GIF）を選んでください');
+  const bytes = Utilities.base64Decode(String(req.base64 || '').replace(/^data:[^,]+,/, ''));
+  if (bytes.length > 8 * 1024 * 1024) throw new Error('画像サイズが大きすぎます（8MBまで）');
+  const f = saveBlob_(Utilities.newBlob(bytes, mime, u.userId + '_' + Date.now() + '.' + mime.split('/')[1]), 'images', true);
+  return { fileId: f.getId(), url: imgUrl_(f.getId()) };
+}
+
+/* =========================================================
+ * Gemini（3段階キー・フェイルオーバー／モード／思考レベル）
+ * ========================================================= */
+function apiKeys_() {
+  const keys = [];
+  [1, 2, 3].forEach(function (i) {
+    const k = PROPS.getProperty('GEMINI_API_KEY_' + i) || (i === 1 ? PROPS.getProperty('GEMINI_API_KEY') : '');
+    if (k) keys.push({ slot: i, key: k });
+  });
+  if (!keys.length) throw new Error('Gemini APIキーが未設定です（スクリプトプロパティ GEMINI_API_KEY_1〜3）');
+  return keys;
+}
+
+function logApi_(slot, model, purpose, status, msg) {
+  try {
+    append_('ApiLog', { time: now_(), keySlot: slot, model: model, purpose: purpose, status: status, message: String(msg || '').slice(0, 300) });
+  } catch (e) { /* ログ失敗は無視 */ }
+}
+
+/** モード → モデル名（スクリプトプロパティで差し替え可能） */
+function modelFor_(mode, purpose, user) {
+  const base = PROPS.getProperty('GEMINI_MODEL') || 'gemini-3.8-flash';
+  if (mode === 'carbon' && !(user && (isAdmin_(user) || bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL'))))) mode = 'helium';
+  if (mode === 'auto' || !mode) mode = (purpose === 'extract') ? 'neon' : 'helium';
+  const map = { helium: 'MODEL_HELIUM', neon: 'MODEL_NEON', carbon: 'MODEL_CARBON' };
+  return PROPS.getProperty(map[mode] || 'MODEL_HELIUM') || base;
+}
+
+function thinkingLevel_(level) {
+  return ({ low: 'low', standard: 'medium', high: 'high' })[level] || 'low';
+}
+
+/**
+ * Gemini REST 呼び出し。キー1→2→3の順にフェイルオーバー。
+ * 429(クォータ)・401/403(キー不正)・5xx・通信エラーで次のキーへ。
+ */
+function callGemini_(model, body, purpose) {
+  const keys = apiKeys_();
+  let lastErr = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+    let res;
+    try {
+      res = UrlFetchApp.fetch(url, {
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { 'x-goog-api-key': k.key }, payload: JSON.stringify(body)
+      });
+    } catch (e) {
+      lastErr = '通信エラー: ' + e;
+      logApi_(k.slot, model, purpose, 'neterr', lastErr);
+      continue;
+    }
+    const code = res.getResponseCode();
+    const text = res.getContentText();
+    if (code === 200) {
+      logApi_(k.slot, model, purpose, 'ok', '');
+      return JSON.parse(text);
+    }
+    lastErr = 'HTTP ' + code + ': ' + text.slice(0, 300);
+    logApi_(k.slot, model, purpose, String(code), text);
+    const keyProblem = code === 429 || code === 401 || code === 403 || code >= 500 ||
+      (code === 400 && /API key|API_KEY|expired|invalid.*key/i.test(text));
+    if (!keyProblem) {
+      const err = new Error(lastErr);
+      err.httpCode = code;
+      throw err; // リクエスト内容の問題はキーを替えても同じなので即終了
+    }
+    Utilities.sleep(300);
+  }
+  throw new Error('Gemini APIを利用できません（第1〜第3キーすべて失敗）。' + lastErr);
+}
+
+/** テキスト/マルチモーダル生成（思考レベル付き。非対応モデルなら自動で外して再試行） */
+function generate_(parts, opt) {
+  opt = opt || {};
+  const model = opt.model;
+  const gen = { temperature: opt.temperature === undefined ? 0.4 : opt.temperature };
+  if (opt.schema) { gen.responseMimeType = 'application/json'; gen.responseSchema = opt.schema; }
+  const body = { contents: [{ role: 'user', parts: parts }], generationConfig: gen };
+  if (opt.system) body.systemInstruction = { parts: [{ text: opt.system }] };
+  if (opt.thinking) gen.thinkingConfig = { thinkingLevel: opt.thinking };
+  let json;
+  try {
+    json = callGemini_(model, body, opt.purpose);
+  } catch (e) {
+    if (gen.thinkingConfig && e.httpCode === 400 && /thinking/i.test(e.message)) {
+      delete gen.thinkingConfig;
+      json = callGemini_(model, body, opt.purpose);
+    } else throw e;
+  }
+  const cand = json.candidates && json.candidates[0];
+  const text = cand && cand.content && cand.content.parts
+    ? cand.content.parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('')
+    : '';
+  if (!text) throw new Error('AIから応答が得られませんでした（内容がブロックされた可能性があります）');
+  return text;
+}
+
+/** 写真・チラシ・メニュー画像 → 予約枠情報を抽出 */
+function aiExtract(req) {
+  const u = auth_(req);
+  const g = req.gemini || {};
+  const mime = String(req.mimeType || 'image/jpeg');
+  const b64 = String(req.base64 || '').replace(/^data:[^,]+,/, '');
+  if (!b64) throw new Error('画像がありません');
+
+  // 画像はDriveにも保存（プラン画像として使えるようにURLを返す）
+  let imageUrl = '';
+  try {
+    const f = saveBlob_(Utilities.newBlob(Utilities.base64Decode(b64), mime, 'ai_' + u.userId + '_' + Date.now() + '.jpg'), 'images', true);
+    imageUrl = imgUrl_(f.getId());
+  } catch (e) { console.warn(e); }
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      name: { type: 'STRING', description: 'イベント名・プラン名' },
+      date: { type: 'STRING', description: 'YYYY-MM-DD。不明なら空文字' },
+      startTime: { type: 'STRING', description: 'HH:mm（24時間）。不明なら空文字' },
+      endTime: { type: 'STRING', description: 'HH:mm。不明なら空文字' },
+      durationMin: { type: 'INTEGER', description: '所要時間（分）。不明なら0' },
+      price: { type: 'INTEGER', description: '料金（円、税込優先）。不明なら0' },
+      capacity: { type: 'INTEGER', description: '定員。不明なら0' },
+      place: { type: 'STRING' },
+      description: { type: 'STRING', description: '予約ページ用の説明文（200字程度、です・ます調）' },
+      items: {
+        type: 'ARRAY', description: 'メニュー表など複数の項目がある場合の一覧',
+        items: { type: 'OBJECT', properties: {
+          name: { type: 'STRING' }, price: { type: 'INTEGER' }, durationMin: { type: 'INTEGER' }, description: { type: 'STRING' }
+        }, required: ['name'] }
+      }
+    },
+    required: ['name']
+  };
+  const industry = str_(req.industry, 30);
+  const prompt = '本日は' + today_() + '（日本時間）です。この画像はイベント告知・チラシ・メニュー表・料金表などです。' +
+    '業種：' + (industry || '不明') + '。\n予約サイトの予約枠として登録するための情報を抽出してください。' +
+    '年が書かれていない日付は、本日以降で最も近い日付として補ってください。' +
+    '読み取れない項目は空文字または0にし、推測で作らないでください。メニュー表のように複数項目がある場合は items に入れてください。';
+  const text = generate_([{ inline_data: { mime_type: mime, data: b64 } }, { text: prompt }], {
+    model: modelFor_(g.mode, 'extract', u), thinking: thinkingLevel_(g.level), schema: schema, temperature: 0.1, purpose: 'extract'
+  });
+  let fields;
+  try { fields = JSON.parse(text); } catch (e) { throw new Error('AIの解析結果を読み取れませんでした'); }
+  return { fields: fields, imageUrl: imageUrl };
+}
+
+/** 説明文・告知文などの作文補助 */
+function aiWrite(req) {
+  const u = auth_(req);
+  const g = req.gemini || {};
+  const kind = req.kind === 'catch' ? 'catch' : 'description';
+  const base = str_(req.text, 3000);
+  const ctx = str_(req.context, 1000);
+  const prompt = kind === 'catch'
+    ? '次の予約サイトのキャッチコピーを1つだけ、30文字以内で出力してください。前置き・説明・記号の飾りは不要です。\n情報：' + ctx + '\n' + base
+    : '次のメモをもとに、予約ページに載せる紹介文を300字前後・です・ます調で書いてください。本文のみを出力し、前置きや見出しは付けないでください。\n情報：' + ctx + '\nメモ：' + base;
+  const text = generate_([{ text: prompt }], { model: modelFor_(g.mode, 'write', u), thinking: thinkingLevel_(g.level), temperature: 0.7, purpose: 'write' });
+  return { text: cleanNarration_(text) };
+}
+
+/* =========================================================
+ * ナレーション（Gemini TTS）＋前置き除去
+ * ========================================================= */
+
+/**
+ * 読み上げテキストの冒頭メタ指示・前置きを除去する。
+ * 例：「以下のテキストを読み上げます」「〜で読み上げてください」「ナレーション：」「はい、承知しました。」など
+ */
+function cleanNarration_(text) {
+  let t = String(text || '').replace(/\r/g, '');
+  // Markdown・コードブロック・見出し・強調を除去
+  t = t.replace(/```[\s\S]*?```/g, function (m) { return m.replace(/```\w*/g, ''); })
+    .replace(/^#+\s*/gm, '').replace(/\*\*|__/g, '').replace(/^\s*[-*・]\s+/gm, '');
+  const headPatterns = [
+    /^[「『"]?(以下|次|下記)(の|に)?[^\n。]{0,30}(読み上げ|ナレーション|朗読|原稿|テキスト)[^\n。:：]{0,12}[。:：\n]/,
+    /^[^\n。]{0,40}(で|の声で|の口調で|のトーンで|ように)?読み上げ(て|てください|ます|ましょう)[^\n。:：]{0,8}[。:：！!\n]/,
+    /^[^\n。:：]{0,6}(ナレーション|読み上げ文|原稿|台本|スクリプト)[^\n。:：]{0,6}\n/,
+    /^[^\n。]{0,20}(ナレーション|読み上げ文|原稿|本文|台本|スクリプト)(案|例)?\s*[:：]\s*/,
+    /^(はい|承知(しました|いたしました)?|かしこまりました|了解(しました)?|わかりました|もちろんです)[、。！!]?\s*/,
+    /^(Say|Read|Narrate)[^:\n]*:\s*/i,
+    /^(ナレーター|話者|Speaker|ナレーション)\s*[0-9A-Za-z]*\s*[:：]\s*/
+  ];
+  let changed = true, guard = 0;
+  while (changed && guard++ < 10) {
+    changed = false;
+    t = t.replace(/^\s+/, '');
+    headPatterns.forEach(function (re) {
+      if (re.test(t)) { t = t.replace(re, ''); changed = true; }
+    });
+  }
+  // 末尾の締めの説明（「以上です」「いかがでしょうか」等）を除去
+  t = t.replace(/\n*(以上(が|で)?[^\n]{0,20}(ナレーション|原稿|です)[。！]?|いかがでしょうか[？?]?|ご確認ください[。]?)\s*$/g, '');
+  // 演出指示（（BGM）や[間]など）を除去
+  t = t.replace(/[（(][^（）()]{0,15}(BGM|SE|間|効果音|音楽|笑)[^（）()]{0,10}[）)]/g, '')
+    .replace(/\[[^\]]{0,20}\]/g, '');
+  // 全体を囲む鍵かっこ・引用符を外す
+  t = t.trim().replace(/^[「『"“](.*)[」』"”]$/s, '$1');
+  return t.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** PCM(16bit mono) → WAV */
+function pcmToWav_(pcmBytes, sampleRate) {
+  const len = pcmBytes.length;
+  const h = [];
+  function str(s) { for (let i = 0; i < s.length; i++) h.push(s.charCodeAt(i)); }
+  function u32(n) { h.push(n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255); }
+  function u16(n) { h.push(n & 255, (n >> 8) & 255); }
+  str('RIFF'); u32(36 + len); str('WAVE'); str('fmt '); u32(16); u16(1); u16(1);
+  u32(sampleRate); u32(sampleRate * 2); u16(2); u16(16); str('data'); u32(len);
+  const header = h.map(function (b) { return b > 127 ? b - 256 : b; });
+  return header.concat(pcmBytes);
+}
+
+function tts_(text, voice) {
+  const model = PROPS.getProperty('TTS_MODEL') || 'gemini-2.5-flash-preview-tts';
+  // ※TTSへは「本文のみ」を渡す（指示文を混ぜると読み上げられてしまうため）
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || PROPS.getProperty('TTS_VOICE') || 'Kore' } } }
+    }
+  };
+  const json = callGemini_(model, body, 'tts');
+  const part = json.candidates && json.candidates[0] && json.candidates[0].content.parts.filter(function (p) { return p.inlineData || p.inline_data; })[0];
+  if (!part) throw new Error('音声データが返されませんでした');
+  const inline = part.inlineData || part.inline_data;
+  const rateMatch = String(inline.mimeType || inline.mime_type || '').match(/rate=(\d+)/);
+  const pcm = Utilities.base64Decode(inline.data);
+  return Utilities.newBlob(pcmToWav_(pcm, rateMatch ? Number(rateMatch[1]) : 24000), 'audio/wav', 'narration_' + Date.now() + '.wav');
+}
+
+/**
+ * サイト紹介ナレーションを生成 → 前置き除去 → TTS → Drive保存
+ * req.text があればその文章をそのまま（クリーニングして）読み上げる
+ */
+function aiNarration(req) {
+  const u = auth_(req);
+  const g = req.gemini || {};
+  const s = ownSite_(req.siteId, u);
+  let text = str_(req.text, 3000);
+  if (!text) {
+    const plans = rows_('Plans').filter(function (p) { return p.siteId === s.siteId && p.status !== 'closed'; }).slice(0, 5)
+      .map(function (p) { return p.name + (p.price ? '（' + p.price + '円）' : ''); }).join('、');
+    const prompt = [
+      'あなたは予約サイトの紹介ナレーション原稿を書くライターです。',
+      '以下の情報をもとに、30〜45秒で読める日本語ナレーション本文を書いてください。',
+      '【厳守】出力はナレーション本文のみ。「以下のナレーションです」「〜で読み上げてください」「ナレーション：」などの前置き・説明・見出し・話者名・演出指示・かっこ書きは一切書かないこと。',
+      'サイト名：' + s.title, 'キャッチコピー：' + s.catchCopy, '紹介：' + String(s.description).slice(0, 800),
+      '主なプラン：' + plans, '所在地：' + s.address
+    ].join('\n');
+    text = generate_([{ text: prompt }], { model: modelFor_(g.mode, 'narration', u), thinking: thinkingLevel_(g.level), temperature: 0.7, purpose: 'narration' });
+  }
+  text = cleanNarration_(text);
+  if (!text) throw new Error('読み上げる文章がありません');
+  const blob = tts_(text, req.voice);
+  const f = saveBlob_(blob, 'audio', false);
+  // 古い音声ファイルはゴミ箱へ
+  if (s.narrationFileId) { try { DriveApp.getFileById(s.narrationFileId).setTrashed(true); } catch (e) { } }
+  update_('Sites', s._row, { narrationFileId: f.getId(), narrationText: text, updatedAt: now_() });
+  return { text: text, fileId: f.getId(), audioBase64: Utilities.base64Encode(blob.getBytes()), mimeType: 'audio/wav' };
+}
+
+/** 予約サイト閲覧者向けにナレーション音声を返す（公開範囲チェックあり） */
+function getAudio(req) {
+  const user = session_(req, false);
+  const s = findSite_(req.siteId);
+  if (!s || !canView_(s, user)) throw new Error('閲覧権限がありません');
+  if (!s.narrationFileId) throw new Error('ナレーションはまだありません');
+  const f = DriveApp.getFileById(s.narrationFileId);
+  return { audioBase64: Utilities.base64Encode(f.getBlob().getBytes()), mimeType: 'audio/wav', text: s.narrationText };
+}
+
+/* =========================================================
+ * 管理者設定（APIキーの3段階登録など）
+ * ========================================================= */
+function requireAdmin_(req) {
+  const u = auth_(req);
+  if (!isAdmin_(u)) throw new Error('管理者のみ利用できます');
+  return u;
+}
+
+function mask_(k) { return k ? k.slice(0, 4) + '••••' + k.slice(-4) : ''; }
+
+function getAdminSettings(req) {
+  requireAdmin_(req);
+  const out = { keys: {}, models: {} };
+  [1, 2, 3].forEach(function (i) { out.keys['GEMINI_API_KEY_' + i] = mask_(PROPS.getProperty('GEMINI_API_KEY_' + i)); });
+  ['GEMINI_MODEL', 'MODEL_HELIUM', 'MODEL_NEON', 'MODEL_CARBON', 'TTS_MODEL', 'TTS_VOICE'].forEach(function (k) {
+    out.models[k] = PROPS.getProperty(k) || '';
+  });
+  out.carbonUnlockedForAll = bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL'));
+  const log = rows_('ApiLog');
+  out.recentLog = log.slice(-15).reverse().map(function (r) { return { time: r.time, keySlot: r.keySlot, model: r.model, purpose: r.purpose, status: r.status }; });
+  return out;
+}
+
+function saveAdminSettings(req) {
+  requireAdmin_(req);
+  const d = req.settings || {};
+  [1, 2, 3].forEach(function (i) {
+    const k = 'GEMINI_API_KEY_' + i;
+    if (d[k] === '__DELETE__') PROPS.deleteProperty(k);
+    else if (d[k]) PROPS.setProperty(k, String(d[k]).trim());
+  });
+  ['GEMINI_MODEL', 'MODEL_HELIUM', 'MODEL_NEON', 'MODEL_CARBON', 'TTS_MODEL', 'TTS_VOICE'].forEach(function (k) {
+    if (d[k] !== undefined) {
+      if (String(d[k]).trim()) PROPS.setProperty(k, String(d[k]).trim());
+      else PROPS.deleteProperty(k);
+    }
+  });
+  if (d.carbonUnlockedForAll !== undefined) PROPS.setProperty('CARBON_UNLOCKED_FOR_ALL', String(!!d.carbonUnlockedForAll));
+  return { message: '保存しました' };
+}
+
+/* =========================================================
+ * テスト用（エディタから実行）
+ * ========================================================= */
+function testCleanNarration() {
+  [
+    '以下のテキストを読み上げます。\nようこそ、森のキャンプ場へ。',
+    '明るい声で読み上げてください：ようこそ、森のキャンプ場へ。',
+    'はい、承知しました。ナレーション：「ようこそ、森のキャンプ場へ。」',
+    '**ナレーション原稿**\n（BGM）ようこそ、森のキャンプ場へ。\n以上がナレーションです。'
+  ].forEach(function (s) { Logger.log(JSON.stringify(cleanNarration_(s))); });
+}

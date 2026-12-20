@@ -1,0 +1,211 @@
+# マイ予約サイト（my-yoyaku）
+
+RESERVA風のマルチテナント型予約管理システムです。会員が業種に合わせて自分の予約サイトを開設し、24時間のネット予約受付・予約管理・公開範囲の管理・LINE共有ができます。
+
+- フロント：GitHub Pages（`index.html` / `style.css` / `app.js` / `config.js`）
+- バックエンド：Google Apps Script（`gas/Code.gs`）＋ Googleスプレッドシート
+- ファイル保存：Google Drive（画像・ナレーション音声）
+- AI：Gemini API（写真解析・作文）、Gemini TTS（ナレーション）
+- 映像：Google Earth Studio で作った空撮風動画を YouTube / Drive 経由で埋め込み
+
+---
+
+## 1. システム全体構成
+
+```
+[利用者のスマホ/PC]
+   │  GitHub Pages（index.html + app.js + config.js）
+   │  fetch POST（Content-Type: text/plain → CORSプリフライト回避）
+   ▼
+[GAS Webアプリ Code.gs]
+   ├─ Googleスプレッドシート（Users / Sites / Plans / Reservations / AllowList / ApiLog）
+   ├─ Google Drive（images / audio フォルダ）
+   ├─ Gemini API（キー第1→第2→第3の自動フェイルオーバー）
+   │    ├ 画像解析 → 予約枠を自動入力
+   │    ├ 紹介文・キャッチコピー作成
+   │    └ ナレーション原稿 → 前置き除去 → Gemini TTS → WAV
+   └─ MailApp（仮パスワード・予約通知）
+```
+
+### ファイル一覧
+
+| ファイル | 置き場所 | 内容 |
+|---|---|---|
+| `index.html` | GitHub | 画面一式（LP＋ログイン、マイサイト、編集、予約管理、設定、公開予約ページ、使い方ガイド） |
+| `style.css` | GitHub | グリーン／ホワイト基調のレスポンシブデザイン |
+| `app.js` | GitHub | 認証、サイト編集、写真AI登録、途切れない音声入力、Geminiモード選択、公開範囲管理、LINE共有 |
+| `config.js` | GitHub | GAS URL、アプリ名、バージョン、初期設定 |
+| `gas/Code.gs` | GAS | API本体（認証・権限・Drive・Gemini・TTS） |
+| `gas/appsscript.json` | GAS | マニフェスト（タイムゾーン・権限） |
+
+---
+
+## 2. スプレッドシートのシート設計
+
+`setup()` を実行すると自動で作成されます（全列テキスト書式）。
+
+### Users（ユーザー管理）
+| 列 | 内容 |
+|---|---|
+| userId | `U` + ID |
+| email | ログインID（小文字） |
+| nickname | 表示名 |
+| passHash / salt | SHA-256×100回（salt＋pepper） |
+| mustChange | `true` の間は仮パスワード状態（初回変更画面へ強制遷移） |
+| role | `member` / `admin`（`admin` にすると管理者） |
+| status | `active` / `disabled`（`disabled` でログイン停止） |
+| agreedAt | 免責事項に同意した日時 |
+| createdAt / lastLogin | 登録日時・最終ログイン |
+
+### Sites（予約サイト設定）
+| 列 | 内容 |
+|---|---|
+| siteId / ownerId | サイトID・作成者 |
+| title / industry / catchCopy / description | サイト名・業種(salon/school/clinic/hotel/outdoor/other)・キャッチ・紹介文 |
+| themeColor / headerImageUrl | テーマ色・トップ画像 |
+| address / mapQuery / earthVideoUrl | 住所・地図検索語・Earth Studio映像URL |
+| narrationFileId / narrationText | ナレーション音声(DriveファイルID)・原稿 |
+| contact / notice | 問い合わせ先・予約時の注意事項 |
+| visibility | `private`(既定) / `public` / `members` / `selected` |
+| acceptMode | `instant`(即時確定) / `approval`(承認制) |
+| createdAt / updatedAt | |
+
+### Plans（予約枠）
+planId, siteId, name, date(YYYY-MM-DD), startTime, endTime, durationMin, capacity(0=無制限), price, imageUrl, description, extra(業種別項目のJSON), status(open/closed), createdAt, updatedAt
+
+### Reservations（予約データ）
+resId, siteId, planId, userId(非会員は空), name, email, phone, count, memo, status(pending/confirmed/cancelled/rejected/done), createdAt, updatedAt
+
+### AllowList（限定公開許可リスト）
+siteId, userId, enabled(true/false), addedAt
+→ 公開範囲が「指定した登録会員のみ」のとき、`enabled=true` の会員だけ閲覧・予約できます。
+
+### ApiLog（API呼び出しログ）
+time, keySlot(1〜3), model, purpose(extract/write/narration/tts), status(ok/429など), message
+→ どのキーで成功・失敗したかを確認できます（設定画面にも直近15件を表示）。
+
+### API設定（スクリプトプロパティ）
+APIキーはシートには保存せず、スクリプトプロパティに保存します（次章）。
+
+---
+
+## 3. 公開範囲（初期値は必ず「非公開」）
+
+| 値 | 表示名 | 閲覧・予約できる人 |
+|---|---|---|
+| private | 🔒 非公開 | 作成者（と管理者）のみ |
+| public | 🌍 非登録会員へも公開 | URLを知っている全員（ログイン不要） |
+| members | 👥 登録会員へ公開 | ログイン中の会員全員 |
+| selected | 👨‍👩‍👧 指定した登録会員のみ | AllowListで「公開」になっている会員 |
+
+新規作成時はサーバー側でも強制的に `private` で保存されます。
+※依頼文では「3段階」とありますが、列挙されていた4つすべてを実装しています。
+
+---
+
+## 4. Gemini 設定
+
+### 3段階APIキー（フェイルオーバー）
+`GEMINI_API_KEY_1` → `_2` → `_3` の順に使用。HTTP 429（クォータ超過）/ 401・403（キー不正）/ 5xx / 通信エラーのとき自動で次のキーへ切り替えます。リクエスト内容が原因のエラー（400）はキーを替えても同じなので、その場でエラーを返します。
+
+### モード／思考レベル
+| UI表示 | 内部名 | 使うモデル（スクリプトプロパティ） |
+|---|---|---|
+| 自動モード | auto | 写真解析は Neon、それ以外は ヘリウム |
+| 日々の暮らしをサポート（New・初期選択） | helium | `MODEL_HELIUM`（未設定なら `GEMINI_MODEL`） |
+| 詳細な分析 | neon | `MODEL_NEON` |
+| コードと複雑な作業 🔒 | carbon | `MODEL_CARBON`（管理者のみ。`CARBON_UNLOCKED_FOR_ALL=true` で全員に開放） |
+
+思考レベル：低（初期）→ `thinkingLevel: low` ／ 標準 → `medium` ／ 高 → `high`。
+モデルが思考レベル指定に対応していない場合は、自動で指定を外して再試行します。
+
+### TTSの前置き除去
+- 原稿生成プロンプトで「本文のみ・前置き禁止」を指示
+- 生成後に `cleanNarration_()` で「以下のテキストを読み上げます」「〜で読み上げてください」「ナレーション：」「はい、承知しました」「（BGM）」「以上です」などを除去
+- TTSには指示文を一切混ぜず、クリーニング済み本文だけを送信
+- エディタで `testCleanNarration()` を実行すると除去結果をログで確認できます
+
+---
+
+## 5. セットアップ手順
+
+### 5-1. スプレッドシートとGAS
+スプレッドシートIDはスクリプトプロパティ `SPREADSHEET_ID` で管理します（GASはスタンドアロンでOK）。
+
+1. https://script.google.com で「新しいプロジェクト」を作成（名前例：`my-yoyaku-api`）
+2. `Code.gs` の中身を `gas/Code.gs` に置き換えて保存
+3. 「プロジェクトの設定 → 『appsscript.json』マニフェスト ファイルをエディタで表示する」をオン → `appsscript.json` を `gas/appsscript.json` の内容に置き換え
+4. スプレッドシートIDを決める（どちらか）
+   - **既存のシートを使う**：スプレッドシートURL `https://docs.google.com/spreadsheets/d/【この部分】/edit` をコピーし、スクリプトプロパティ `SPREADSHEET_ID` に登録
+   - **自動で作る**：何も登録しない → 次の setup() で「マイ予約サイト_DB」が新規作成され、IDが自動登録されます
+5. 関数 `setup` を選んで「実行」→ 権限を承認。実行ログにシートのURLが表示されます
+
+### 5-2. スクリプトプロパティ
+「プロジェクトの設定 → スクリプト プロパティ」で追加します。
+
+| プロパティ | 必須 | 例・説明 |
+|---|---|---|
+| SPREADSHEET_ID | ◎ | DBのスプレッドシートID（未設定なら setup() が新規作成して自動登録） |
+| GEMINI_API_KEY_1 | ◎ | 第1優先キー |
+| GEMINI_API_KEY_2 | ○ | 第2優先キー |
+| GEMINI_API_KEY_3 | ○ | 第3優先キー |
+| ADMIN_EMAILS | ◎ | 管理者のメール（カンマ区切り）。管理者は設定画面からキーやモデル名を変更できます |
+| GEMINI_MODEL | ○ | 基本モデル（未設定時 `gemini-3.8-flash`） |
+| MODEL_HELIUM / MODEL_NEON / MODEL_CARBON | 任意 | モードごとのモデル |
+| TTS_MODEL | 任意 | 未設定時 `gemini-2.5-flash-preview-tts`。お使いのTTSモデル名に合わせて変更してください |
+| TTS_VOICE | 任意 | 既定の声（Kore など） |
+| CARBON_UNLOCKED_FOR_ALL | 任意 | `true` でCarbonモードを全会員に開放 |
+| MAX_SITES_PER_USER | 任意 | 1人あたりのサイト上限（既定10） |
+| SHOW_TEMP_PASSWORD | 任意 | `true` で仮パスワードを画面にも表示（テスト用。本番では使わない） |
+| PEPPER / DRIVE_FOLDER_ID | 自動 | setup()で自動作成。**変更しないこと**（PEPPERを変えると全員ログイン不可になります） |
+
+### 5-3. デプロイ
+1. 「デプロイ → 新しいデプロイ → 種類：ウェブアプリ」
+2. 次のユーザーとして実行：**自分**／アクセスできるユーザー：**全員**
+3. 表示されたURL（`…/exec`）をコピー
+
+> ⚠️ **Code.gs を修正したら必ず「デプロイを管理 → 鉛筆アイコン → バージョン：新バージョン → デプロイ」**で更新してください。保存だけでは反映されません。この方法ならURLは変わりません。
+
+### 5-4. GitHub Pages
+1. GitHubでリポジトリ `my-yoyaku` を作成（Public）
+2. `index.html` `style.css` `app.js` `config.js` `README.md` をアップロード（`gas/` フォルダは参照用。置いても問題ありません）
+3. `config.js` の `GAS_URL` を 5-3 のURLに書き換え。`SITE_BASE_URL` に `https://kenken6291.github.io/my-yoyaku/` を設定
+4. Settings → Pages → Branch: `main` / `/(root)` → Save
+5. 数分後 `https://kenken6291.github.io/my-yoyaku/` で表示されます
+
+### 5-5. 管理者になる
+1. アプリで会員登録 → 仮パスワードでログイン → 本パスワード設定
+2. スクリプトプロパティ `ADMIN_EMAILS` にそのメールを追加（または Users シートの role を `admin` に）
+3. 再ログインすると設定画面に「管理者設定」が表示されます
+
+---
+
+## 6. Google Earth Studio 素材の組み込み
+
+1. https://earth.google.com/studio/ にアクセスし、Googleアカウントで利用申請（承認後に使えます）
+2. 「Blank Project」または「Quick Start → Fly To / Orbit」を選ぶ
+3. 施設の住所・名称を検索してカメラ位置を決める（Orbitなら施設の周りを一周する映像になります）
+4. 長さ10〜20秒程度、解像度1280×720程度で「Render」→ 書き出し
+   - 連番画像で出力された場合は、動画編集アプリや `ffmpeg -framerate 30 -i footage_%03d.jpeg -c:v libx264 -pix_fmt yuv420p out.mp4` でMP4化
+5. YouTube（限定公開でOK）またはGoogleドライブ（「リンクを知っている全員が閲覧可」）にアップロード
+6. アプリの「地図・映像・音声」タブ →「Google Earth Studio 空撮風映像のURL」に貼り付けて保存
+
+- 対応URL：YouTube（watch / youtu.be / shorts）、Googleドライブの共有リンク、MP4などの直リンク
+- Earth Studio映像に自動で入る **Googleの帰属表示（クレジット）は消さないでください**（利用規約上の条件です）
+
+---
+
+## 7. 主な機能の使い方メモ
+
+- **写真からAI登録**：予約枠タブの「📸撮影/選択」。メニュー表など複数項目は一覧表示され、「すべて登録」も可能。AIの読み取りは間違うことがあるので必ず確認してから保存
+- **音声入力**：`continuous=true` ＋ 終了時の自動再接続で、沈黙があっても止まりません。下部バーの「⏸一時停止／▶再開」「■終了」で操作
+- **指定メンバー公開**：公開範囲タブで「指定した登録会員のみ」→ ニックネームかメールで検索して追加 → スイッチで公開/非公開を切り替え
+- **LINE共有**：`https://line.me/R/share?text=` で開きます。非公開サイトの場合は警告を出します
+- **予約管理**：承認制なら「承認して確定／お断り」。状態変更時に予約者へメール通知するか選べます。CSV出力可
+
+## 8. 注意点
+
+- MailAppの送信上限（無料Googleアカウントで1日100通程度）に注意してください
+- CacheServiceのセッションは最長6時間です（期限切れ時は再ログイン）
+- ログイン5回失敗で15分ロック。パスワード再発行は同じメールに5分間隔
+- 予約者の個人情報はスプレッドシートに保存されます。共有設定に注意してください

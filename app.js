@@ -542,6 +542,7 @@
     };
     $('#siteHeaderClear').onclick = () => applySiteImage({ target: 'header', url: '' }, '');
     $('#focusRow').addEventListener('change', (e) => applySiteImage({ target: 'header', focus: e.target.value }));
+    $('#siteAccept').addEventListener('change', () => refreshPlanUI());
     $('#siteCalMode').onchange = () => { if (state.site?.siteId) toast('「💾 保存」を押すと公開ページに反映されます'); };
     $('#siteBrandLogoBtn').onclick = async () => {
       const r = await pickImage({ title: 'このサイトのロゴ画像', current: $('#siteBrandLogo').value });
@@ -774,7 +775,8 @@
       minUnits: Math.max(1, n(f.minUnits.value)), maxUnits: n(f.maxUnits.value),
       closedWeekdays: $$('#closedWd input').filter((c) => c.checked).map((c) => c.value).join(','),
       acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: n(f.cutoffHours.value), maxTotal: n(f.maxTotal.value),
-      description: f.description.value.trim(), imageUrl: f.imageUrl.value, status: f.closed.checked ? 'closed' : 'open', reserved: 0
+      description: f.description.value.trim(), imageUrl: f.imageUrl.value, status: f.closed.checked ? 'closed' : 'open', reserved: 0,
+      acceptMode: f.acceptMode.value
     };
   }
 
@@ -806,18 +808,22 @@
     $('#minmaxHint').textContent = type === 'fixed' ? '' : type === 'slot'
       ? `1回の予約で ${p.minUnits * L}分（${p.minUnits}枠）〜 ${p.maxUnits ? `${p.maxUnits * L}分（${p.maxUnits}枠）` : '受付終了まで'} 利用できます。`
       : `1回の予約で ${p.minUnits}${u} 〜 ${p.maxUnits ? p.maxUnits + u : '何泊でも'} 予約できます。`;
+    // 受付方法（サイトの現在の設定を表示）
+    const siteMode = $('#siteAccept')?.value || state.site?.acceptMode || 'instant';
+    $('#amSiteNow').textContent = `現在：${siteMode === 'approval' ? '承認制' : '即時確定'}（基本情報で変更）`;
+    const appr = (p.acceptMode || siteMode) === 'approval';
     // 自動受付停止のまとめ
     const at = acceptText(p);
     $('#autoStopSum').textContent = at || '設定なし（満員・期間終了で自動停止）';
     // プレビュー
     const warn = planWarnings(p);
     const a2 = p.status === 'closed' ? { ...RANKS[0], label: '受付停止中' } : { ...RANKS[3], label: type === 'fixed' && p.capacity ? `空きあり（あと${p.capacity}名）` : '受付中' };
-    $('#planPreview').innerHTML = `<p class="pf-sentence">${planSentence(p)}</p>
+    $('#planPreview').innerHTML = `<p class="pf-sentence">${planSentence(p)}${appr ? '<br>✋ 予約は<b>仮予約</b>として届き、あなたが確認して<b>確定</b>します。' : '<br>⚡ 予約した時点で<b>確定</b>します。'}</p>
       <div class="pub-plan mini">
         ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="">` : ''}
         <div class="b">
           <b>${esc(p.name || '（プラン名）')}</b>
-          ${BT_BADGE[type] ? `<span class="bt-badge">${BT_BADGE[type]}</span>` : ''}
+          ${BT_BADGE[type] ? `<span class="bt-badge">${BT_BADGE[type]}</span>` : ''}${appr ? '<span class="bt-badge appr">✋ 承認制</span>' : ''}
           <span class="meta">📅 ${esc(planWhen(p))}</span>
           ${at ? `<span class="meta">🕘 ${esc(at)}</span>` : ''}
           <span class="price">${priceText(p)}</span>
@@ -906,6 +912,7 @@
   function resetPlanForm() {
     const f = $('#planForm');
     f.reset(); f.planId.value = ''; f.imageUrl.value = '';
+    $$('#amOptions input').forEach((r) => (r.checked = r.value === ''));
     $$('#closedWd input').forEach((c) => (c.checked = false));
     applyBookingType($('#siteIndustry').value === 'hotel' ? 'stay' : 'fixed');
     setThumb($('#planImgPreview'), '');
@@ -941,6 +948,7 @@
     if (![...f.cutoffHours.options].some((o) => o.value === ch)) f.cutoffHours.insertAdjacentHTML('beforeend', `<option value="${ch}">${ch}時間前</option>`);
     f.cutoffHours.value = ch;
     f.maxTotal.value = num(p.maxTotal);
+    $$('#amOptions input').forEach((r) => (r.checked = r.value === (p.acceptMode || '')));
     f.slotsPerHour.value = String(Number(p.slotsPerHour) || 1);
     f.minUnits.value = Math.max(1, Number(p.minUnits) || 1);
     f.maxUnits.value = Number(p.maxUnits) || 0;
@@ -992,7 +1000,7 @@
           ${acceptText(p) ? `<span class="muted small">🕘 ${esc(acceptText(p))}</span>` : ''}
           <span class="muted small">${BT_BADGE[p.bookingType] || ''} ${esc(planWhen(p))} ／ ${priceText(p)}</span>
           <span class="avail-line"><span class="avail ${a.cls}">${a.mark} ${a.label}</span>${seatBar(p, true)}</span>
-          <span class="plan-sum">${planSentence(p)}</span>
+          <span class="plan-sum">${planSentence(p)}${p.acceptMode === 'approval' ? ' ✋<b>承認制</b>' : p.acceptMode === 'instant' ? ' ⚡<b>即時確定</b>' : ''}</span>
         </div>
         ${state.editingPlanId === p.planId ? '<span class="editing-tag">編集中</span>' : ''}
         <button class="btn ghost small" data-pedit="${p.planId}">編集</button>
@@ -1025,7 +1033,8 @@
         bookingType: ($$('#btOptions input').find((r) => r.checked) || {}).value || 'fixed',
         endDate: f.endDate.value, slotsPerHour: f.slotsPerHour.value, minUnits: f.minUnits.value, maxUnits: f.maxUnits.value,
         closedWeekdays: $$('#closedWd input').filter((c) => c.checked).map((c) => c.value).join(','),
-        acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: f.cutoffHours.value, maxTotal: f.maxTotal.value
+        acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: f.cutoffHours.value, maxTotal: f.maxTotal.value,
+        acceptMode: f.acceptMode.value
       };
       if (plan.acceptFrom && plan.acceptUntil && plan.acceptUntil <= plan.acceptFrom) { toast('受付締切日時は受付開始日時より後にしてください', 'error'); return; }
       try {
@@ -1742,7 +1751,7 @@
         ${d.isOwner ? `<button class="btn ghost small owner-edit" data-pedit-pub="${p.planId}">✏️ この予約枠を編集（今の設定を表示）</button>` : ''}
         <div class="b">
           <b>${esc(p.name)}</b>
-          ${BT_BADGE[p.bookingType] ? `<span class="bt-badge">${BT_BADGE[p.bookingType]}</span>` : ''}
+          ${BT_BADGE[p.bookingType] ? `<span class="bt-badge">${BT_BADGE[p.bookingType]}</span>` : ''}${planApproval(p, d.site) ? '<span class="bt-badge appr">✋ 承認制（仮予約）</span>' : ''}
           <span class="meta">📅 ${esc(planWhen(p))}${!isRange(p) && p.durationMin ? ` ／ ⏱ ${p.durationMin}分` : ''}</span>
           ${acceptText(p) ? `<span class="meta">🕘 ${esc(acceptText(p))}</span>` : ''}
           ${extra}
@@ -1834,6 +1843,12 @@
       const past = toMin(t) <= now || pastCutoff(p, ds, t);
       return { t, past, left: past ? 0 : Math.min(leftOf(p, ds + ' ' + t), tl) };
     });
+  }
+
+  /** この予約枠の受付方法（予約枠の設定 → サイトの設定） */
+  function planApproval(p, site) {
+    const m = p.acceptMode || site?.acceptMode || (state.site && $('#siteAccept') ? $('#siteAccept').value : 'instant');
+    return m === 'approval';
   }
 
   /** 受付期間・締切の説明 */
@@ -2161,7 +2176,8 @@
         </label>
         ${d.site.notice ? `<div class="terms"><b>注意事項</b><p class="pub-desc" style="margin:4px 0 0">${esc(d.site.notice)}</p></div>` : ''}
         <label class="check"><input type="checkbox" name="agree"> 注意事項を確認しました。予約に関するトラブルは予約サイト運営者との当事者間で解決することに同意します</label>
-        <button class="btn primary block" type="submit" id="bookSubmit">${d.site.acceptMode === 'approval' ? '仮予約を申し込む' : '予約を確定する'}</button>
+        ${planApproval(p, d.site) ? '<p class="muted small">✋ この予約枠は<b>承認制</b>です。お申し込み後、運営者が確認して確定のご連絡をします。</p>' : ''}
+        <button class="btn primary block" type="submit" id="bookSubmit">${planApproval(p, d.site) ? '仮予約を申し込む' : '予約を確定する'}</button>
       </form>`;
   }
 

@@ -576,3 +576,10 @@ details.auto-stop[open] > summary b::after { content: ' ▲'; }
   .tt-time { font-size: .64rem; }
   .tt.one .tt-card { grid-template-columns: 90px 1fr 30px 36px; font-size: .82rem; }
 }
+
+/* ===== v1.8.0：予約枠ごとの受付方法 ===== */
+.am-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.am-opt { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; cursor: pointer; margin: 0; }
+.am-opt:has(input:checked) { border-color: var(--primary); background: var(--primary-50); box-shadow: 0 0 0 2px var(--primary); }
+.am-opt small { display: block; color: var(--muted); font-weight: 400; font-size: .76rem; }
+.bt-badge.appr { background: #fff3dc; color: #a26200; margin-left: 4px; }

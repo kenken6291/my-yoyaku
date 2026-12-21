@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -22,7 +22,7 @@ const HEADERS = {
   Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
     'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt',
     'bookingType', 'endDate', 'slotsPerHour', 'minUnits', 'maxUnits', 'closedWeekdays',
-    'acceptFrom', 'acceptUntil', 'cutoffHours', 'maxTotal'],
+    'acceptFrom', 'acceptUntil', 'cutoffHours', 'maxTotal', 'acceptMode'],
   Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt',
     'startDate', 'endDate', 'startTime', 'endTime', 'units'],
   AllowList: ['siteId', 'userId', 'enabled', 'addedAt'],
@@ -434,7 +434,8 @@ function planOut_(p, use) {
     minUnits: Math.max(1, num_(p.minUnits, 1)), maxUnits: num_(p.maxUnits, 0),
     closedWeekdays: String(p.closedWeekdays || ''),
     reserved: total, remaining: type === 'fixed' && cap > 0 ? Math.max(0, cap - total) : null,
-    acceptFrom: p.acceptFrom || '', acceptUntil: p.acceptUntil || '', cutoffHours: num_(p.cutoffHours, 0), maxTotal: num_(p.maxTotal, 0)
+    acceptFrom: p.acceptFrom || '', acceptUntil: p.acceptUntil || '', cutoffHours: num_(p.cutoffHours, 0), maxTotal: num_(p.maxTotal, 0),
+    acceptMode: p.acceptMode === 'approval' || p.acceptMode === 'instant' ? p.acceptMode : ''
   };
   if (o.maxTotal > 0) o.totalLeft = Math.max(0, o.maxTotal - total);
   o.autoStop = autoStop_(o);
@@ -627,7 +628,8 @@ function planData_(d, siteId) {
     acceptFrom: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(d.acceptFrom || '') ? d.acceptFrom : '',
     acceptUntil: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(d.acceptUntil || '') ? d.acceptUntil : '',
     cutoffHours: Math.max(0, Math.min(24 * 90, Math.round(num_(d.cutoffHours, 0)))),
-    maxTotal: Math.max(0, Math.round(num_(d.maxTotal, 0)))
+    maxTotal: Math.max(0, Math.round(num_(d.maxTotal, 0))),
+    acceptMode: d.acceptMode === 'approval' || d.acceptMode === 'instant' ? d.acceptMode : '' // ''＝サイトの設定に従う
   };
 }
 
@@ -756,7 +758,7 @@ function reserve(req) {
     const r = {
       resId: id_('R'), siteId: s.siteId, planId: p.planId, userId: user ? user.userId : '', name: name, email: email,
       phone: str_(d.phone, 30), count: count, memo: str_(d.memo, 1000),
-      status: s.acceptMode === 'approval' ? 'pending' : 'confirmed', createdAt: now_(), updatedAt: now_(),
+      status: (p.acceptMode || s.acceptMode) === 'approval' ? 'pending' : 'confirmed', createdAt: now_(), updatedAt: now_(), // 予約枠ごとの設定 → サイトの設定
       startDate: book.startDate, endDate: book.endDate, startTime: book.startTime, endTime: book.endTime, units: book.units
     };
     append_('Reservations', r);

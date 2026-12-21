@@ -8,7 +8,7 @@ window.APP_CONFIG = {
 
   // アプリ名・バージョン（ログイン画面に表示）
   APP_NAME: 'マイ予約サイト',
-  APP_VERSION: 'v1.7.0',
+  APP_VERSION: 'v1.8.0',
 
   // 公開URLのベース（空ならこのページのURLを自動使用）
   // 例: 'https://kenken6291.github.io/my-yoyaku/'

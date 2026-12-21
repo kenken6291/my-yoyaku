@@ -379,6 +379,14 @@
                 </div>
                 <p class="muted small" id="autoStopHint">定員に達したとき・受付期間が過ぎたときも自動で「受付終了」になります。キャンセルが出たり期間を延ばしたりすると自動で受付が再開します。</p>
               </details>
+              <div class="field">
+                <span class="field-label">予約の受付方法</span>
+                <div class="am-options" id="amOptions">
+                  <label class="am-opt"><input type="radio" name="acceptMode" value="" checked><div><b>⚙️ サイトの設定に従う</b><small id="amSiteNow">現在：即時確定</small></div></label>
+                  <label class="am-opt"><input type="radio" name="acceptMode" value="instant"><div><b>⚡ 即時確定</b><small>予約した時点で確定</small></div></label>
+                  <label class="am-opt"><input type="radio" name="acceptMode" value="approval"><div><b>✋ 承認制</b><small>仮予約 → 運営者が確認して確定</small></div></label>
+                </div>
+              </div>
               <label class="check"><input type="checkbox" name="closed"> 手動で受付を停止する（条件に関係なく止めます）</label>
             </div>
           </section>

@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -1257,8 +1257,9 @@ function aiWrite(req) {
 /* =========================================================
  * 写真 → Geminiで予約サイトを丸ごと作成（v1.1.0）
  * ========================================================= */
-const INDUSTRIES = ['salon', 'school', 'clinic', 'hotel', 'outdoor', 'other'];
+const INDUSTRIES = ['salon', 'school', 'clinic', 'hotel', 'outdoor', 'restaurant', 'izakaya', 'party', 'seminar', 'other'];
 const EXTRA_KEYS = ['staff', 'target', 'teacher', 'level', 'belongings', 'dept', 'doctor', 'needs',
+  'seat', 'course', 'allergy', 'drink', 'timeLimit', 'venue', 'fee', 'dress', 'speaker', 'format',
   'room', 'meal', 'checkin', 'area', 'rental', 'rain'];
 
 /**
@@ -1298,7 +1299,7 @@ function aiBuildSite(req) {
     type: 'OBJECT',
     properties: {
       title: { type: 'STRING', description: '店名・施設名・教室名など（サイト名）' },
-      industry: { type: 'STRING', enum: INDUSTRIES, description: 'salon=美容室・サロン, school=スクール・教室, clinic=病院・クリニック, hotel=宿泊施設, outdoor=BBQ・キャンプ場など, other=その他' },
+      industry: { type: 'STRING', enum: INDUSTRIES, description: 'salon=美容室・サロン, school=スクール・教室, clinic=病院・クリニック, hotel=宿泊施設, outdoor=BBQ・キャンプ場など, restaurant=レストラン・飲食店, izakaya=居酒屋, party=パーティー・イベント, seminar=セミナー・講演会, other=その他' },
       catchCopy: { type: 'STRING', description: '30文字以内のキャッチコピー' },
       description: { type: 'STRING', description: '予約サイトの紹介文。300字前後、です・ます調。写真から読み取れる事実をもとに書く' },
       themeColor: { type: 'STRING', description: '写真の雰囲気・ロゴ色に合うテーマ色 #RRGGBB' },
@@ -1344,7 +1345,8 @@ function aiBuildSite(req) {
     '・メニュー表・料金表の各項目はそれぞれ予約枠にする。イベント告知なら日付・時刻つきの予約枠にする。\n' +
     '・年が書かれていない日付は本日以降で最も近い日付にする。過去の日付になるものは空文字にする。\n' +
     '・業種別項目 extra は、salon:staff/target, school:teacher/level/belongings, clinic:dept/doctor/needs, ' +
-    'hotel:room/meal/checkin, outdoor:area/rental/rain のうち該当業種のものだけ、読み取れた場合のみ入れる。';
+    'hotel:room/meal/checkin, outdoor:area/rental/rain, restaurant:seat/course/allergy, izakaya:drink/timeLimit/seat, ' +
+    'party:venue/fee/dress, seminar:speaker/format/target/belongings のうち該当業種のものだけ、読み取れた場合のみ入れる。';
   parts.push({ text: prompt });
 
   const text = generate_(parts, {

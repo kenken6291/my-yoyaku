@@ -37,6 +37,14 @@
       fields: [{ key: 'room', label: '部屋タイプ' }, { key: 'meal', label: '食事' }, { key: 'checkin', label: 'チェックイン/アウト' }] },
     outdoor: { label: '🏕️ アウトドア（BBQ・キャンプ場）', planLabel: 'サイト・プラン名', hint: '区画やBBQ枠ごとに作成。雨天時の対応も説明に入れておくと安心です。', color: '#22a06b',
       fields: [{ key: 'area', label: '区画・場所' }, { key: 'rental', label: 'レンタル品' }, { key: 'rain', label: '雨天時' }] },
+    restaurant: { label: '🍽️ レストラン・飲食店', planLabel: 'コース・席名', hint: 'ランチ・ディナーなどの席を「時間枠予約」（例：30分ごと・1枠あたりの組数）で作ると便利です。コース予約は日時指定でもOK。', color: '#c0392b', defaultType: 'slot',
+      fields: [{ key: 'seat', label: '席の種類（テーブル・個室・カウンター）' }, { key: 'course', label: 'コース・料理内容' }, { key: 'allergy', label: 'アレルギー・食事制限の対応' }] },
+    izakaya: { label: '🏮 居酒屋', planLabel: 'コース・プラン名', hint: '飲み放題付きコースや席を時間枠で。「2時間制」は最短・最長の枠数で設定できます。', color: '#d35400', defaultType: 'slot',
+      fields: [{ key: 'drink', label: '飲み放題の内容' }, { key: 'timeLimit', label: '制限時間（例：2時間制）' }, { key: 'seat', label: '席の種類（座敷・個室など）' }] },
+    party: { label: '🎉 パーティー・イベント', planLabel: 'パーティー・イベント名', hint: '開催日時・定員・会費を設定。「開始の○日前で締切」を使うと準備が楽になります。', color: '#8e44ad', defaultType: 'fixed',
+      fields: [{ key: 'venue', label: '会場' }, { key: 'fee', label: '会費・支払い方法' }, { key: 'dress', label: '服装・ドレスコード' }] },
+    seminar: { label: '🎤 セミナー・講演会', planLabel: 'セミナー名', hint: '開催日時・定員・参加費を設定。オンライン開催のURLは予約確定後にメールで案内しましょう。', color: '#2c7be5', defaultType: 'fixed',
+      fields: [{ key: 'speaker', label: '講師・登壇者' }, { key: 'format', label: '開催形式（会場／オンライン）' }, { key: 'target', label: '対象者' }, { key: 'belongings', label: '持ち物・資料' }] },
     other: { label: '📅 その他（自由設定）', planLabel: '予約枠名', hint: '項目は自由に設定できます。', color: '#22a06b', fields: [] }
   };
   const VIS_LABEL = { private: '🔒 非公開', public: '🌍 URL公開', members: '👥 会員公開', selected: '👨‍👩‍👧 指定会員' };
@@ -468,6 +476,11 @@
     $('#industryHint').textContent = t.hint;
     $$('[data-plan-label]').forEach((el) => (el.textContent = t.planLabel));
     $('#extraFields').innerHTML = t.fields.map((f) => `<label>${esc(f.label)}<input name="extra_${f.key}" maxlength="200"></label>`).join('');
+    // まだ何も入力していない新規の予約枠なら、業種に合った予約のしかたを選んでおく
+    if (!state.editingPlanId && !$('#planForm').name.value) {
+      const ind = $('#siteIndustry').value;
+      applyBookingType(ind === 'hotel' ? 'stay' : (t.defaultType || 'fixed'));
+    }
   }
 
   function collectSite() {
@@ -658,7 +671,7 @@
     const d = pb.draft; const s = d.site;
     const t = TEMPLATES[s.industry] || TEMPLATES.other;
     const extraText = (x) => Object.entries(x || {}).map(([k, v]) => {
-      const f = Object.values(TEMPLATES).flatMap((tt) => tt.fields).find((ff) => ff.key === k);
+      const f = [...(TEMPLATES[s.industry]?.fields || []), ...Object.values(TEMPLATES).flatMap((tt) => tt.fields)].find((ff) => ff.key === k);
       return `${f ? f.label : k}：${v}`;
     }).join(' ／ ');
     openModal(`<h2>✨ AIの下書きができました</h2>
@@ -914,7 +927,8 @@
     f.reset(); f.planId.value = ''; f.imageUrl.value = '';
     $$('#amOptions input').forEach((r) => (r.checked = r.value === ''));
     $$('#closedWd input').forEach((c) => (c.checked = false));
-    applyBookingType($('#siteIndustry').value === 'hotel' ? 'stay' : 'fixed');
+    const ind = $('#siteIndustry').value;
+    applyBookingType(ind === 'hotel' ? 'stay' : (TEMPLATES[ind]?.defaultType || 'fixed')); // 業種に合った予約のしかたを最初に選んでおく
     setThumb($('#planImgPreview'), '');
     $('#planFormTitle').textContent = '予約枠を追加';
     $('#autoStopBox').open = false;

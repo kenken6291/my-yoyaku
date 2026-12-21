@@ -171,12 +171,32 @@
             </select>
           </label>
         </div>
-        <label>トップ画像
+        <div class="field">
+          <span class="field-label">トップ画像</span>
           <div class="image-pick">
-            <img id="siteHeaderPreview" class="thumb hidden" alt="">
-            <input type="file" accept="image/*" id="siteHeaderFile">
+            <img id="siteHeaderPreview" class="thumb wide hidden" alt="">
+            <div class="row-gap">
+              <button type="button" class="btn ghost small" id="siteHeaderPick">🖼️ 選ぶ・差し替え</button>
+              <button type="button" class="link-btn" id="siteHeaderClear">外す</button>
+            </div>
             <input type="hidden" id="siteHeaderUrl">
           </div>
+          <div class="focus-row" id="focusRow">表示位置：
+            <label><input type="radio" name="headerFocus" value="top"> 上</label>
+            <label><input type="radio" name="headerFocus" value="center" checked> 中央</label>
+            <label><input type="radio" name="headerFocus" value="bottom"> 下</label>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">フォトギャラリー <span class="muted small">（最大12枚・公開ページの「写真」に表示）</span></span>
+          <div class="gal-edit" id="galEdit"></div>
+        </div>
+        <label>空き状況カレンダー
+          <select id="siteCalMode">
+            <option value="calendar">表示する（最初にカレンダーを表示）</option>
+            <option value="list">表示する（最初に一覧を表示）</option>
+            <option value="off">表示しない（一覧のみ）</option>
+          </select>
         </label>
         <label>お問い合わせ先（電話・メールなど）<input id="siteContact" maxlength="300"></label>
         <label>予約時の注意事項（予約フォームに表示）
@@ -219,9 +239,11 @@
               <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="planDesc">🎙️ 音声入力</button></div>
             </div>
           </label>
-          <label>画像
-            <div class="image-pick"><img id="planImgPreview" class="thumb hidden" alt=""><input type="file" accept="image/*" id="planImgFile"></div>
-          </label>
+          <div class="field">
+            <span class="field-label">画像</span>
+            <div class="image-pick"><img id="planImgPreview" class="thumb hidden" alt="">
+              <div class="row-gap"><button type="button" class="btn ghost small" id="planImgPick">🖼️ 選ぶ・差し替え</button><button type="button" class="link-btn" id="planImgClear">外す</button></div></div>
+          </div>
           <label class="check"><input type="checkbox" name="closed"> 受付を停止する</label>
           <div class="row-gap">
             <button class="btn primary" type="submit">この予約枠を保存</button>
@@ -229,7 +251,14 @@
           </div>
         </form>
 
-        <h3 class="mt">登録済みの予約枠</h3>
+        <div class="list-head mt">
+          <h3>登録済みの予約枠</h3>
+          <div class="view-toggle" id="editorPlanMode">
+            <button type="button" class="active" data-mode="list">📋 一覧</button>
+            <button type="button" data-mode="calendar">📅 空き状況カレンダー</button>
+          </div>
+        </div>
+        <div id="editorCal" class="hidden"></div>
         <div id="planList" class="plan-list"></div>
       </div>
 
@@ -435,6 +464,8 @@
       <li><b>会員登録</b><p>ニックネームとメールアドレスを入力し、注意事項に同意して登録。メールで届く仮パスワードでログインし、本パスワードを設定します。</p></li>
       <li><b>写真からAIで丸ごと作成（おすすめ）</b><p>「📸写真からAIで作成」でお店の外観・看板・チラシ・メニュー表などを最大4枚選ぶと、Geminiがサイト名・紹介文・テーマ色・トップ画像・予約枠までまとめて下書きします。確認画面で予約枠を選んで作成（非公開で作成されます）。</p></li>
       <li><b>予約サイトを開設</b><p>「＋予約サイトを開設」→業種テンプレートを選び、サイト名・紹介文・トップ画像を入力して保存。紹介文は🎙️音声入力や✨AIでも作れます。</p></li>
+      <li><b>写真・絵を差し替える</b><p>「基本情報」のトップ画像・フォトギャラリー、予約枠の画像は「🖼️選ぶ・差し替え」から、撮影・端末の写真・これまでアップロードした写真の中から選べます。プレビュー画面でも画像の上の「🖼️」ボタンで直接差し替えできます。</p></li>
+      <li><b>空き状況をカレンダーで確認</b><p>予約枠に定員を入れると「残り○名」が表示されます。公開ページでは📅カレンダーで日ごとの空き（◎空きあり／△残りわずか／✕満員）が確認でき、日付をタップするとその日の予約枠が出ます。</p></li>
       <li><b>予約枠をつくる</b><p>「予約枠」タブで日時・定員・料金を入力。チラシやメニューの写真を📸撮影すると、AIが自動で入力します（内容は必ず確認してください）。</p></li>
       <li><b>地図・映像・ナレーション</b><p>住所を入れると地図を表示。Google Earth Studioの空撮風動画のURLを貼るとアクセス案内に。ボタン一つで紹介ナレーション音声も作れます。</p></li>
       <li><b>公開範囲を決める</b><p>最初は🔒非公開。準備ができたら「URLで誰でも」「会員全員」「指定メンバーのみ」から選んで保存します。</p></li>

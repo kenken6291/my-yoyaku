@@ -18,7 +18,10 @@
     allow: [],
     resList: [],
     resFilter: 'all',
-    publicData: null
+    publicData: null,
+    imageLib: null,   // 写真ライブラリのキャッシュ
+    editorCalDate: '', editorCalMonth: '', editorPlanMode: 'list',
+    pub: { mode: 'calendar', month: '', date: '' }
   };
 
   /* ---------- 業種テンプレート ---------- */
@@ -119,7 +122,9 @@
     return base.replace(/\?.*$/, '') + '?site=' + encodeURIComponent(siteId);
   }
 
+  let modalOnClose = null; // モーダルを閉じたときに1回だけ呼ぶ
   function openModal(html) {
+    modalOnClose = null;
     $('#modalBody').innerHTML = html;
     $('#modal').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
@@ -128,6 +133,8 @@
     if (typeof voice !== 'undefined' && voice.active && $('#modalBody').contains(voice.target)) voice.stop();
     $('#modal').classList.add('hidden');
     document.body.style.overflow = '';
+    const cb = modalOnClose; modalOnClose = null;
+    if (cb) cb();
   }
 
   /** YouTube / Drive / MP4 URL → 埋め込みHTML */
@@ -420,6 +427,11 @@
     $('#siteAccept').value = s.acceptMode || 'instant';
     $('#siteHeaderUrl').value = s.headerImageUrl || '';
     setThumb($('#siteHeaderPreview'), s.headerImageUrl);
+    $$('#focusRow input').forEach((r) => (r.checked = r.value === (s.headerFocus || 'center')));
+    $('#siteCalMode').value = s.calendarMode || 'calendar';
+    state.site.gallery = Array.isArray(s.gallery) ? s.gallery : [];
+    state.editorCalDate = ''; state.editorCalMonth = ''; setEditorPlanMode('list');
+    renderGalleryEditor();
     $('#siteContact').value = s.contact || '';
     $('#siteNotice').value = s.notice || '';
     $('#siteAddress').value = s.address || '';
@@ -466,6 +478,9 @@
       address: $('#siteAddress').value.trim(),
       mapQuery: $('#siteMapQuery').value.trim(),
       earthVideoUrl: $('#siteEarth').value.trim(),
+      headerFocus: ($$('#focusRow input').find((r) => r.checked) || {}).value || 'center',
+      gallery: state.site?.gallery || [],
+      calendarMode: $('#siteCalMode').value,
       visibility: ($$('#visOptions input').find((r) => r.checked) || {}).value || 'private'
     };
   }
@@ -511,16 +526,14 @@
     };
 
     // トップ画像
-    $('#siteHeaderFile').onchange = async (e) => {
-      const file = e.target.files[0]; if (!file) return;
-      try {
-        const img = await resizeImage(file);
-        const r = await api('uploadImage', img, { loadingText: '画像をアップロード中…' });
-        $('#siteHeaderUrl').value = r.url; setThumb($('#siteHeaderPreview'), img.dataUrl);
-        toast('画像を設定しました（保存を押して確定）', 'ok');
-      } catch (err) { toast(err.message, 'error'); }
-      e.target.value = '';
+    $('#siteHeaderPick').onclick = async () => {
+      const r = await pickImage({ title: 'トップ画像を選ぶ', current: $('#siteHeaderUrl').value });
+      if (r === null) return;
+      await applySiteImage({ target: 'header', url: r ? r.url : '' }, r ? r.dataUrl : '');
     };
+    $('#siteHeaderClear').onclick = () => applySiteImage({ target: 'header', url: '' }, '');
+    $('#focusRow').addEventListener('change', (e) => applySiteImage({ target: 'header', focus: e.target.value }));
+    $('#siteCalMode').onchange = () => { if (state.site?.siteId) toast('「💾 保存」を押すと公開ページに反映されます'); };
 
     // AI作文
     $$('[data-ai-write]').forEach((b) => (b.onclick = async () => {
@@ -683,7 +696,7 @@
       if (!s.title) { toast('サイト名を入力してください', 'error'); $('#pbTitle').focus(); return; }
       const plans = $$('[data-pi]').filter((c) => c.checked).map((c) => ({ ...d.plans[Number(c.dataset.pi)], status: 'open' }));
       try {
-        const r = await api('createSiteBundle', { site: s, plans }, { loadingText: '予約サイトを作成中…' });
+        const r = await api('createSiteBundle', { site: { ...s, gallery: d.imageUrls.filter(Boolean) }, plans }, { loadingText: '予約サイトを作成中…' });
         closeModal();
         pb.images = []; pb.draft = null;
         toast(`予約サイトを作成しました（予約枠${r.planCount}件）。内容を確認して公開範囲を設定しましょう`, 'ok');
@@ -719,20 +732,42 @@
     f.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  function setEditorPlanMode(mode) {
+    state.editorPlanMode = mode;
+    $$('#editorPlanMode [data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    $('#editorCal').classList.toggle('hidden', mode !== 'calendar');
+    if (mode === 'list') state.editorCalDate = '';
+    renderPlans();
+  }
+
   function renderPlans() {
     const box = $('#planList');
+    if (state.editorPlanMode === 'calendar') {
+      renderCalendar($('#editorCal'), state.plans, {
+        month: state.editorCalMonth, selected: state.editorCalDate, owner: true,
+        onMonth: (m) => { state.editorCalMonth = m; renderPlans(); },
+        onPick: (d) => { state.editorCalDate = state.editorCalDate === d ? '' : d; renderPlans(); }
+      });
+    }
     if (!state.plans.length) { box.innerHTML = '<p class="muted">まだ予約枠がありません。上のフォームか📸写真から作成できます。</p>'; return; }
-    box.innerHTML = state.plans.map((p) => `
+    const list = state.editorCalDate ? state.plans.filter((p) => p.date === state.editorCalDate) : state.plans;
+    const head = state.editorCalDate ? `<p class="small"><b>${fmtDate(state.editorCalDate)}</b> の予約枠（${list.length}件）　<button type="button" class="link-btn plain" id="calClear">すべて表示</button></p>` : '';
+    box.innerHTML = head + (list.length ? list.map((p) => {
+      const a = availOf(p);
+      return `
       <div class="plan-row">
-        ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="" loading="lazy">` : ''}
+        ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="" loading="lazy">` : '<div class="noimg">🖼️</div>'}
         <div class="info">
           <b>${esc(p.name)} ${p.status === 'closed' ? '<span class="closed-tag">受付停止</span>' : ''}</b>
-          <span class="muted small">${fmtDate(p.date)} ${fmtTime(p)} ／ ${yen(p.price)} ／ ${p.capacity ? `予約 ${p.reserved}/${p.capacity}` : `予約 ${p.reserved}（定員なし）`}</span>
+          <span class="muted small">${fmtDate(p.date)} ${fmtTime(p)} ／ ${yen(p.price)}</span>
+          <span class="avail-line"><span class="avail ${a.cls}">${a.mark} ${a.label}</span>${seatBar(p, true)}</span>
         </div>
         <button class="btn ghost small" data-pedit="${p.planId}">編集</button>
         <button class="btn ghost small" data-pcopy="${p.planId}">複製</button>
         <button class="link-btn" data-pdel="${p.planId}">削除</button>
-      </div>`).join('');
+      </div>`;
+    }).join('') : '<p class="muted small">この日の予約枠はありません。</p>');
+    $('#calClear')?.addEventListener('click', () => { state.editorCalDate = ''; renderPlans(); });
   }
 
   async function reloadPlans() {
@@ -775,15 +810,16 @@
       }
     };
 
-    $('#planImgFile').onchange = async (e) => {
-      const file = e.target.files[0]; if (!file) return;
-      try {
-        const img = await resizeImage(file);
-        const r = await api('uploadImage', img, { loadingText: '画像をアップロード中…' });
-        $('#planForm').imageUrl.value = r.url; setThumb($('#planImgPreview'), img.dataUrl);
-      } catch (err) { toast(err.message, 'error'); }
-      e.target.value = '';
+    $('#planImgPick').onclick = async () => {
+      const f = $('#planForm');
+      const r = await pickImage({ title: '予約枠の画像を選ぶ', current: f.imageUrl.value });
+      if (r === null) return;
+      f.imageUrl.value = r ? r.url : ''; setThumb($('#planImgPreview'), r ? (r.dataUrl || r.url) : '');
+      toast(r ? '画像を設定しました（「この予約枠を保存」で確定）' : '画像を外しました（「この予約枠を保存」で確定）');
     };
+    $('#planImgClear').onclick = () => { $('#planForm').imageUrl.value = ''; setThumb($('#planImgPreview'), ''); };
+
+    $('#editorPlanMode').onclick = (e) => { const b = e.target.closest('[data-mode]'); if (b) setEditorPlanMode(b.dataset.mode); };
 
     // 写真からAI登録
     $('#aiImageFile').onchange = async (e) => {
@@ -1156,11 +1192,22 @@
     const t = TEMPLATES[s.industry] || TEMPLATES.other;
     document.documentElement.style.setProperty('--site', s.themeColor || '#22a06b');
     document.title = s.title + '｜ネット予約';
-    const dates = [...new Set(d.plans.filter((p) => p.date).map((p) => p.date))];
+    const gallery = Array.isArray(s.gallery) ? s.gallery : [];
+    const dated = d.plans.filter((p) => p.date);
+    const calOn = s.calendarMode !== 'off' && dated.length > 0;
+    if (!calOn) state.pub.mode = 'list';
+    else if (state.pub.siteId !== s.siteId) state.pub.mode = s.calendarMode === 'list' ? 'list' : 'calendar';
+    if (state.pub.siteId !== s.siteId) {
+      state.pub.siteId = s.siteId; state.pub.month = ''; state.pub.date = '';
+    }
     const box = $('#publicSite');
     box.innerHTML = `
-      ${d.isOwner ? `<div class="owner-bar"><span>👀 運営者プレビュー（公開範囲：${VIS_LABEL[s.visibility]}）</span><button class="btn ghost small" id="backEdit">編集に戻る</button></div>` : ''}
-      <div class="pub-hero" style="${s.headerImageUrl ? `background-image:url('${esc(s.headerImageUrl)}')` : ''}">
+      ${d.isOwner ? `<div class="owner-bar"><span>👀 運営者プレビュー（公開範囲：${VIS_LABEL[s.visibility]}）　画像の上の🖼️ボタンで写真を差し替えできます</span><button class="btn ghost small" id="backEdit">編集に戻る</button></div>` : ''}
+      <div class="pub-hero focus-${esc(s.headerFocus || 'center')}" style="${s.headerImageUrl ? `background-image:url('${esc(s.headerImageUrl)}')` : ''}">
+        ${d.isOwner ? `<div class="img-tools">
+          <button class="btn small img-btn" id="heroPick">🖼️ トップ画像を変更</button>
+          ${s.headerImageUrl ? `<span class="focus-chips">${[['top', '上'], ['center', '中'], ['bottom', '下']].map(([v, l]) => `<button class="${(s.headerFocus || 'center') === v ? 'on' : ''}" data-focus="${v}" title="表示位置：${l}">${l}</button>`).join('')}</span>` : ''}
+        </div>` : ''}
         <div class="in"><p class="small">${esc(t.label)}</p><h1>${esc(s.title)}</h1>${s.catchCopy ? `<p>${esc(s.catchCopy)}</p>` : ''}</div>
       </div>
       <div class="pub-toolbar">
@@ -1171,10 +1218,20 @@
       </div>
       <audio id="pubAudio" controls class="hidden block-audio"></audio>
       ${s.description ? `<div class="pub-section"><h2>ご案内</h2><p class="pub-desc">${esc(s.description)}</p></div>` : ''}
+      ${(gallery.length || d.isOwner) ? `<div class="pub-section"><h2>写真</h2>
+        <div class="pub-gallery">${gallery.map((u, i) => `<button class="g" data-g="${i}"><img src="${esc(u)}" alt="写真${i + 1}" loading="lazy"></button>`).join('')}
+        ${d.isOwner && gallery.length < 12 ? `<button class="g add" id="galAddPub">＋<br><small>写真を追加</small></button>` : ''}</div>
+        ${d.isOwner && !gallery.length ? '<p class="muted small">写真を追加すると、ここにギャラリーとして表示されます（運営者にだけ見えています）。</p>' : ''}</div>` : ''}
       <div class="pub-section">
-        <h2>ご予約（24時間受付）</h2>
-        ${dates.length > 1 ? `<div class="date-filter"><button class="chip active" data-d="">すべて</button>${dates.map((x) => `<button class="chip" data-d="${x}">${fmtDate(x)}</button>`).join('')}</div>` : ''}
+        <div class="list-head"><h2>ご予約・空き状況（24時間受付）</h2>
+          ${calOn ? `<div class="view-toggle" id="pubMode"><button data-mode="calendar">📅 カレンダー</button><button data-mode="list">📋 一覧</button></div>` : ''}
+        </div>
+        ${d.isOwner && d.plans.some((p) => !p.capacity) ? '<p class="owner-hint">💡 定員が0（無制限）の予約枠は「残り○名」が表示されません。予約枠の編集で定員を入れると空き状況が表示されます（このメッセージは運営者にだけ見えています）。</p>' : ''}
+        <div id="pubCal"></div>
+        <div id="pubFilter"></div>
+        <h3 id="pubPlansTitle" class="plans-title hidden"></h3>
         <div class="pub-plans" id="pubPlans"></div>
+        <div id="pubFree"></div>
       </div>
       ${(s.address || s.mapQuery || s.earthVideoUrl) ? `<div class="pub-section"><h2>アクセス</h2>
         ${s.address ? `<p>📍 ${esc(s.address)}</p>` : ''}
@@ -1182,7 +1239,7 @@
         <div class="map-box" style="margin-top:12px">${mapEmbed(s.mapQuery || s.address)}</div></div>` : ''}
       ${s.contact ? `<div class="pub-section"><h2>お問い合わせ</h2><p class="pub-desc">${esc(s.contact)}</p></div>` : ''}
       <p class="pub-foot">運営：${esc(d.ownerName)}　｜　Powered by ${esc(CFG.APP_NAME || 'マイ予約サイト')}<br>予約に関するお問い合わせ・トラブルは運営者と直接ご相談ください。</p>`;
-    renderPubPlans('');
+    renderPubReserve();
 
     $('#backEdit')?.addEventListener('click', () => { history.pushState(null, '', './'); openEditor(s.siteId); });
     $('#pubLine').onclick = () => shareLine(s);
@@ -1192,40 +1249,278 @@
       try { const r = await api('getAudio', { siteId: s.siteId }, { loadingText: '音声を読み込み中…' }); playAudio($('#pubAudio'), r.audioBase64, r.mimeType); }
       catch (err) { toast(err.message, 'error'); }
     });
-    $$('.date-filter .chip').forEach((c) => (c.onclick = () => {
-      $$('.date-filter .chip').forEach((x) => x.classList.toggle('active', x === c));
-      renderPubPlans(c.dataset.d);
-    }));
+    $('#pubMode')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-mode]'); if (!b) return;
+      state.pub.mode = b.dataset.mode; renderPubReserve();
+    });
+    // ギャラリー（拡大表示）
+    $$('.pub-gallery [data-g]').forEach((b) => (b.onclick = () => openLightbox(gallery, Number(b.dataset.g), d.isOwner)));
+    // 運営者：画像の差し替え
+    if (d.isOwner) {
+      $('#heroPick').onclick = async () => {
+        const r = await pickImage({ title: 'トップ画像を選ぶ', current: s.headerImageUrl });
+        if (r === null) return;
+        await ownerSetImage({ target: 'header', url: r ? r.url : '' });
+      };
+      $$('.focus-chips [data-focus]').forEach((b) => (b.onclick = () => ownerSetImage({ target: 'header', focus: b.dataset.focus }, true)));
+      $('#galAddPub')?.addEventListener('click', async () => {
+        const r = await pickImage({ title: 'ギャラリーに写真を追加', allowRemove: false });
+        if (!r) return;
+        await ownerSetImage({ target: 'gallery', gallery: [...gallery, r.url] });
+      });
+    }
   }
 
-  function renderPubPlans(date) {
+  /** 運営者プレビューから画像を差し替えて再表示 */
+  async function ownerSetImage(req, quiet = false) {
     const d = state.publicData;
-    const plans = d.plans.filter((p) => (!date || p.date === date) && (d.isOwner || p.status !== 'closed'));
-    const box = $('#pubPlans');
-    if (!plans.length) { box.innerHTML = '<p class="muted">現在受付中の予約枠はありません。</p>'; return; }
+    try {
+      const site = await api('setSiteImage', { siteId: d.site.siteId, ...req }, { loadingText: '画像を更新中…', silent: quiet });
+      let plans = d.plans;
+      if (req.target === 'plan') plans = (await api('getSite', { siteId: d.site.siteId }, { silent: true })).plans;
+      state.publicData = { ...d, site, plans };
+      renderPublic(state.publicData);
+      if (!quiet) toast('画像を更新しました', 'ok');
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  /** 予約エリア（カレンダー／一覧） */
+  function renderPubReserve() {
+    const d = state.publicData;
+    const visible = d.plans.filter((p) => d.isOwner || p.status !== 'closed');
+    $$('#pubMode [data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.pub.mode));
+    const cal = $('#pubCal'), filter = $('#pubFilter'), title = $('#pubPlansTitle'), free = $('#pubFree');
+    if (state.pub.mode === 'calendar') {
+      filter.innerHTML = '';
+      const dated = visible.filter((p) => p.date);
+      if (!state.pub.date) {
+        const first = dated.find((p) => !availOf(p).full) || dated[0];
+        state.pub.date = first ? first.date : '';
+      }
+      if (!state.pub.month) state.pub.month = (state.pub.date || todayStr()).slice(0, 7);
+      renderCalendar(cal, visible, {
+        month: state.pub.month, selected: state.pub.date, owner: d.isOwner,
+        onMonth: (m) => { state.pub.month = m; renderPubReserve(); },
+        onPick: (x) => { state.pub.date = x; renderPubReserve(); $('#pubPlansTitle').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      });
+      const list = dated.filter((p) => p.date === state.pub.date);
+      title.classList.remove('hidden');
+      title.textContent = state.pub.date ? `${fmtDate(state.pub.date)} の予約枠（${list.length}件）` : '日付を選んでください';
+      renderPlanCards($('#pubPlans'), list, state.pub.date ? 'この日の予約枠はありません。カレンダーの◎△の日を選んでください。' : '');
+      const undated = visible.filter((p) => !p.date);
+      free.innerHTML = undated.length ? `<h3 class="plans-title">📌 日付指定なしのプラン（いつでも予約）</h3><div class="pub-plans" id="pubFreePlans"></div>` : '';
+      if (undated.length) renderPlanCards($('#pubFreePlans'), undated);
+    } else {
+      cal.innerHTML = ''; free.innerHTML = ''; title.classList.add('hidden');
+      const dates = [...new Set(visible.filter((p) => p.date).map((p) => p.date))];
+      const cur = state.pub.listDate || '';
+      filter.innerHTML = dates.length > 1 ? `<div class="date-filter"><button class="chip ${cur ? '' : 'active'}" data-d="">すべて</button>${dates.map((x) => `<button class="chip ${cur === x ? 'active' : ''}" data-d="${x}">${fmtDate(x)}</button>`).join('')}</div>` : '';
+      $$('#pubFilter .chip').forEach((c) => (c.onclick = () => { state.pub.listDate = c.dataset.d; renderPubReserve(); }));
+      renderPlanCards($('#pubPlans'), visible.filter((p) => !cur || p.date === cur));
+    }
+  }
+
+  function renderPlanCards(box, plans, emptyText = '現在受付中の予約枠はありません。') {
+    const d = state.publicData;
+    if (!plans.length) { box.innerHTML = emptyText ? `<p class="muted">${emptyText}</p>` : ''; return; }
     const t = TEMPLATES[d.site.industry] || TEMPLATES.other;
     box.innerHTML = plans.map((p) => {
-      let av = '<span class="avail ok">◯ 受付中</span>', full = false;
-      if (p.remaining !== null) {
-        if (p.remaining <= 0) { av = '<span class="avail full">✕ 満員</span>'; full = true; }
-        else if (p.remaining <= Math.max(1, Math.ceil(p.capacity * 0.2))) av = `<span class="avail few">△ 残り${p.remaining}</span>`;
-        else av = `<span class="avail ok">◯ 空きあり（残り${p.remaining}）</span>`;
-      }
-      if (p.status === 'closed') { av = '<span class="avail full">受付停止中</span>'; full = true; }
+      const a = availOf(p);
       const extra = t.fields.map((f) => (p.extra?.[f.key] ? `<span class="meta">${esc(f.label)}：${esc(p.extra[f.key])}</span>` : '')).join('');
       return `<div class="pub-plan">
-        ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="" loading="lazy">` : ''}
+        ${p.imageUrl ? `<div class="pimg"><img src="${esc(p.imageUrl)}" alt="" loading="lazy">${d.isOwner ? `<button class="btn small img-btn" data-pimg="${p.planId}">🖼️ 変更</button>` : ''}</div>`
+          : (d.isOwner ? `<button class="pimg-add" data-pimg="${p.planId}">🖼️ 写真を設定</button>` : '')}
         <div class="b">
           <b>${esc(p.name)}</b>
           <span class="meta">📅 ${fmtDate(p.date)} ${fmtTime(p)}${p.durationMin ? ` ／ ⏱ ${p.durationMin}分` : ''}</span>
           ${extra}
           <span class="price">${yen(p.price)}</span>
-          ${av}
+          <div class="avail-line"><span class="avail ${a.cls}">${a.mark} ${a.label}</span>${seatBar(p, d.isOwner)}</div>
           ${p.description ? `<span class="meta" style="white-space:pre-wrap">${esc(p.description)}</span>` : ''}
-          <button class="btn" data-book="${p.planId}" ${full ? 'disabled' : ''}>${full ? '予約できません' : '予約する'}</button>
+          <button class="btn" data-book="${p.planId}" ${a.full ? 'disabled' : ''}>${a.full ? '予約できません' : '予約する'}</button>
         </div></div>`;
     }).join('');
-    box.onclick = (e) => { const b = e.target.closest('[data-book]'); if (b) openBooking(b.dataset.book); };
+    box.onclick = async (e) => {
+      const im = e.target.closest('[data-pimg]');
+      if (im) {
+        const p = d.plans.find((x) => x.planId === im.dataset.pimg);
+        const r = await pickImage({ title: `「${p.name}」の写真`, current: p.imageUrl });
+        if (r === null) return;
+        await ownerSetImage({ target: 'plan', planId: p.planId, url: r ? r.url : '' });
+        return;
+      }
+      const b = e.target.closest('[data-book]'); if (b) openBooking(b.dataset.book);
+    };
+  }
+
+  /* ---------- 空き状況 ---------- */
+  const todayStr = () => { const x = new Date(); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+
+  /** 予約枠1件の空き状況 */
+  function availOf(p) {
+    if (p.status === 'closed') return { cls: 'stop', mark: '－', label: '受付停止中', full: true, rank: 0 };
+    if (p.date && p.date < todayStr()) return { cls: 'stop', mark: '－', label: '受付終了', full: true, rank: 0 };
+    if (p.remaining === null || p.remaining === undefined) return { cls: 'ok', mark: '◎', label: '受付中', full: false, rank: 3 };
+    if (p.remaining <= 0) return { cls: 'full', mark: '✕', label: '満員', full: true, rank: 1 };
+    if (p.remaining <= Math.max(1, Math.ceil(p.capacity * 0.2))) return { cls: 'few', mark: '△', label: `残りわずか（あと${p.remaining}名）`, full: false, rank: 2 };
+    return { cls: 'ok', mark: '◎', label: `空きあり（あと${p.remaining}名）`, full: false, rank: 3 };
+  }
+
+  /** 席の埋まり具合バー（定員なしは運営者にだけ予約数を表示） */
+  function seatBar(p, owner) {
+    if (!p.capacity) return owner ? `<span class="seat"><span class="muted small">予約 ${p.reserved || 0}名／定員なし</span></span>` : '';
+    const pct = Math.min(100, Math.round(((p.reserved || 0) / p.capacity) * 100));
+    return `<span class="seat"><span class="bar"><i style="width:${pct}%"></i></span><span class="small">${p.reserved || 0}/${p.capacity}名</span></span>`;
+  }
+
+  /** 1日分の空き状況（その日の予約枠をまとめて判定） */
+  function dayAvail(plans) {
+    if (!plans.length) return null;
+    const best = Math.max(...plans.map((p) => availOf(p).rank));
+    return [{ cls: 'stop', mark: '－', label: '受付なし' }, { cls: 'full', mark: '✕', label: '満員' }, { cls: 'few', mark: '△', label: '残りわずか' }, { cls: 'ok', mark: '◎', label: '空きあり' }][best];
+  }
+
+  /** 月カレンダー（空き状況） */
+  function renderCalendar(el, plans, { month, selected, owner, onMonth, onPick }) {
+    const today = todayStr();
+    const m = /^\d{4}-\d{2}$/.test(month || '') ? month : today.slice(0, 7);
+    const [y, mo] = m.split('-').map(Number);
+    const byDate = {};
+    plans.filter((p) => p.date).forEach((p) => (byDate[p.date] = byDate[p.date] || []).push(p));
+    const lastDate = Object.keys(byDate).sort().pop() || today;
+    const firstM = (Object.keys(byDate).sort()[0] || today).slice(0, 7);
+    const minM = owner && firstM < today.slice(0, 7) ? firstM : today.slice(0, 7); // 運営者は過去月も確認できる
+    const maxM = lastDate.slice(0, 7) > today.slice(0, 7) ? lastDate.slice(0, 7) : today.slice(0, 7);
+    const shift = (k) => { const x = new Date(y, mo - 1 + k, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
+    const first = new Date(y, mo - 1, 1).getDay();
+    const days = new Date(y, mo, 0).getDate();
+    let cells = '';
+    for (let i = 0; i < first; i++) cells += '<div class="cd blank"></div>';
+    for (let dd = 1; dd <= days; dd++) {
+      const ds = `${m}-${String(dd).padStart(2, '0')}`;
+      const list = byDate[ds] || [];
+      const a = dayAvail(list);
+      const past = ds < today;
+      const wdx = (first + dd - 1) % 7;
+      const reserved = list.reduce((n, p) => n + (p.reserved || 0), 0);
+      cells += `<button type="button" class="cd ${a ? 'has ' + a.cls : ''} ${past ? 'past' : ''} ${ds === today ? 'today' : ''} ${ds === selected ? 'sel' : ''} ${wdx === 0 ? 'sun' : wdx === 6 ? 'sat' : ''}" ${a ? `data-day="${ds}"` : 'disabled'} title="${a ? `${a.label}（${list.length}枠）` : ''}">
+        <span class="n">${dd}</span>${a ? `<span class="mk">${a.mark}</span>${owner ? `<span class="ct">${reserved}名</span>` : (list.length > 1 ? `<span class="ct">${list.length}枠</span>` : '')}` : ''}</button>`;
+    }
+    el.innerHTML = `<div class="cal">
+      <div class="cal-head">
+        <button type="button" class="cal-nav" data-shift="-1" ${m <= minM ? 'disabled' : ''} aria-label="前の月">‹</button>
+        <b>${y}年${mo}月</b>
+        <button type="button" class="cal-nav" data-shift="1" ${m >= maxM ? 'disabled' : ''} aria-label="次の月">›</button>
+      </div>
+      <div class="cal-grid">${wd.map((w, i) => `<div class="wd ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${w}</div>`).join('')}${cells}</div>
+      <div class="cal-legend"><span class="ok">◎ 空きあり</span><span class="few">△ 残りわずか</span><span class="full">✕ 満員</span><span class="stop">－ 受付なし</span>${owner ? '<span class="muted">数字＝予約人数（運営者のみ表示）</span>' : ''}</div>
+    </div>`;
+    el.querySelector('.cal').onclick = (e) => {
+      const n = e.target.closest('[data-shift]'); if (n && !n.disabled) { onMonth(shift(Number(n.dataset.shift))); return; }
+      const c = e.target.closest('[data-day]'); if (c) onPick(c.dataset.day);
+    };
+  }
+
+  /* ---------- 写真・絵の差し替え ---------- */
+  /**
+   * 画像選択ダイアログ。戻り値：{url, dataUrl}＝選択／''＝画像を外す／null＝キャンセル
+   */
+  function pickImage({ title = '画像を選ぶ', current = '', allowRemove = true } = {}) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; modalOnClose = null; closeModal(); resolve(v); };
+      openModal(`<h2>🖼️ ${esc(title)}</h2>
+        ${current ? `<div class="ip-current"><img src="${esc(current)}" alt=""><span class="muted small">現在の画像</span></div>` : ''}
+        <div class="row-gap">
+          <label class="btn primary file-btn">📷 撮影する<input type="file" accept="image/*" capture="environment" id="ipCam" hidden></label>
+          <label class="btn ghost file-btn">📁 端末の写真から選ぶ<input type="file" accept="image/*" id="ipFile" hidden></label>
+          ${allowRemove && current ? '<button type="button" class="btn danger small" id="ipRemove">画像を外す</button>' : ''}
+        </div>
+        <h3 class="mt">📚 これまでにアップロードした写真</h3>
+        <div class="ip-lib" id="ipLib"><p class="muted small">読み込み中…</p></div>`);
+      modalOnClose = () => { if (!done) { done = true; resolve(null); } };
+      const onFile = async (e) => {
+        const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+        try {
+          const img = await resizeImage(file);
+          const r = await api('uploadImage', img, { loadingText: '画像をアップロード中…' });
+          if (state.imageLib) state.imageLib.unshift({ url: r.url });
+          finish({ url: r.url, dataUrl: img.dataUrl });
+        } catch (err) { toast(err.message, 'error'); }
+      };
+      $('#ipCam').onchange = onFile;
+      $('#ipFile').onchange = onFile;
+      $('#ipRemove')?.addEventListener('click', () => finish(''));
+      const showLib = (list) => {
+        const lib = $('#ipLib'); if (!lib) return;
+        lib.innerHTML = list.length ? list.map((x) => `<button type="button" class="${x.url === current ? 'on' : ''}" data-url="${esc(x.url)}"><img src="${esc(x.url)}" alt="" loading="lazy"></button>`).join('')
+          : '<p class="muted small">まだありません。撮影または端末の写真から選んでください。</p>';
+        lib.onclick = (e) => { const b = e.target.closest('[data-url]'); if (b) finish({ url: b.dataset.url, dataUrl: '' }); };
+      };
+      if (state.imageLib) showLib(state.imageLib);
+      else api('listMyImages', {}, { silent: true }).then((l) => { state.imageLib = l; if (!done) showLib(l); })
+        .catch(() => { const lib = $('#ipLib'); if (lib) lib.innerHTML = '<p class="muted small">写真の一覧を読み込めませんでした。</p>'; });
+    });
+  }
+
+  /** 編集画面：トップ画像・表示位置・ギャラリーの変更（保存済みサイトは即時反映） */
+  async function applySiteImage(req, dataUrl) {
+    if (req.target === 'header') {
+      if (req.url !== undefined) { $('#siteHeaderUrl').value = req.url; setThumb($('#siteHeaderPreview'), dataUrl || req.url); state.site.headerImageUrl = req.url; }
+      if (req.focus) state.site.headerFocus = req.focus;
+    }
+    if (req.target === 'gallery') { state.site.gallery = req.gallery; renderGalleryEditor(); }
+    if (!state.site?.siteId) { toast('「💾 保存」でサイトを作成すると確定します'); return; }
+    try {
+      await api('setSiteImage', { siteId: state.site.siteId, ...req }, { silent: true });
+      toast(req.focus ? '表示位置を変更しました' : '画像を更新しました', 'ok');
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  function renderGalleryEditor() {
+    const g = state.site?.gallery || [];
+    const box = $('#galEdit');
+    box.innerHTML = g.map((u, i) => `<div class="ge">
+        <img src="${esc(u)}" alt="" loading="lazy">
+        <div class="ge-tools">
+          <button type="button" data-gl="${i}" ${i === 0 ? 'disabled' : ''} title="前へ">◀</button>
+          <button type="button" data-gtop="${i}" title="トップ画像にする">★</button>
+          <button type="button" data-gr="${i}" ${i === g.length - 1 ? 'disabled' : ''} title="後ろへ">▶</button>
+          <button type="button" data-gdel="${i}" title="削除">×</button>
+        </div></div>`).join('') +
+      (g.length < 12 ? '<button type="button" class="ge add" id="galAdd">＋<br><small>写真を追加</small></button>' : '');
+    box.onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const list = [...g];
+      if (b.id === 'galAdd') {
+        const r = await pickImage({ title: 'ギャラリーに写真を追加', allowRemove: false });
+        if (!r) return;
+        list.push(r.url);
+      } else if (b.dataset.gdel !== undefined) list.splice(Number(b.dataset.gdel), 1);
+      else if (b.dataset.gl !== undefined) { const i = Number(b.dataset.gl); [list[i - 1], list[i]] = [list[i], list[i - 1]]; }
+      else if (b.dataset.gr !== undefined) { const i = Number(b.dataset.gr); [list[i + 1], list[i]] = [list[i], list[i + 1]]; }
+      else if (b.dataset.gtop !== undefined) { await applySiteImage({ target: 'header', url: g[Number(b.dataset.gtop)] }); return; }
+      else return;
+      await applySiteImage({ target: 'gallery', gallery: list });
+    };
+  }
+
+  /** ギャラリーの拡大表示 */
+  function openLightbox(list, i, owner) {
+    const show = () => {
+      openModal(`<div class="lightbox"><img src="${esc(list[i])}" alt="">
+        <div class="row-gap center mt">
+          <button class="btn ghost small" id="lbPrev" ${i === 0 ? 'disabled' : ''}>‹ 前へ</button>
+          <span class="muted small">${i + 1} / ${list.length}</span>
+          <button class="btn ghost small" id="lbNext" ${i === list.length - 1 ? 'disabled' : ''}>次へ ›</button>
+        </div>
+        ${owner ? `<div class="row-gap center mt"><button class="btn ghost small" id="lbTop">★ トップ画像にする</button><button class="btn danger small" id="lbDel">ギャラリーから外す</button></div>` : ''}</div>`);
+      $('#lbPrev').onclick = () => { i--; show(); };
+      $('#lbNext').onclick = () => { i++; show(); };
+      $('#lbTop')?.addEventListener('click', () => { closeModal(); ownerSetImage({ target: 'header', url: list[i] }); });
+      $('#lbDel')?.addEventListener('click', () => { closeModal(); ownerSetImage({ target: 'gallery', gallery: list.filter((_, k) => k !== i) }); });
+    };
+    show();
   }
 
   function openBooking(planId) {
@@ -1258,7 +1553,7 @@
         const r = await api('reserve', { reservation: { siteId: d.site.siteId, planId, name: f.name.value, email: f.email.value, phone: f.phone.value, count: f.count.value, memo: f.memo.value, agree: true } }, { loadingText: '予約を送信中…' });
         openModal(`<div style="text-align:center"><div style="font-size:3rem">🎉</div><h2>${esc(r.message)}</h2><p>確認メールをお送りしました。<br>届かない場合は運営者へお問い合わせください。</p><button class="btn primary block" data-close-modal>閉じる</button></div>`);
         const nd = await api('getSite', { siteId: d.site.siteId }, { silent: true });
-        state.publicData = nd; renderPubPlans($('.date-filter .chip.active')?.dataset.d || '');
+        state.publicData = nd; renderPubReserve();
       } catch (err) { toast(err.message, 'error'); }
     };
   }

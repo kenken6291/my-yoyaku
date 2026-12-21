@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -17,7 +17,7 @@ const HEADERS = {
   Users: ['userId', 'email', 'nickname', 'passHash', 'salt', 'mustChange', 'role', 'status', 'agreedAt', 'createdAt', 'lastLogin'],
   Sites: ['siteId', 'ownerId', 'title', 'industry', 'catchCopy', 'description', 'themeColor', 'headerImageUrl',
     'address', 'mapQuery', 'earthVideoUrl', 'narrationFileId', 'narrationText', 'contact', 'visibility', 'acceptMode',
-    'notice', 'createdAt', 'updatedAt'],
+    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode'],
   Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
     'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt'],
   Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt'],
@@ -81,6 +81,8 @@ const ROUTES = {
   aiWrite: aiWrite,
   aiBuildSite: aiBuildSite,
   createSiteBundle: createSiteBundle,
+  listMyImages: listMyImages,
+  setSiteImage: setSiteImage,
   // 管理者
   getAdminSettings: getAdminSettings,
   saveAdminSettings: saveAdminSettings
@@ -124,6 +126,7 @@ function setup() {
  * シート操作ヘルパー
  * ========================================================= */
 let SS_CACHE_ = null;
+const HEADER_CHECKED_ = {};
 /** スプレッドシートはスクリプトプロパティ SPREADSHEET_ID で指定 */
 function ss_() {
   if (SS_CACHE_) return SS_CACHE_;
@@ -141,7 +144,11 @@ function sh_(name) {
     sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]).setFontWeight('bold').setBackground('#e6f4ec');
     sh.setFrozenRows(1);
     sh.getRange('A:Z').setNumberFormat('@'); // 日付・時刻の自動変換を防ぐ
+  } else if (!HEADER_CHECKED_[name] && sh.getLastColumn() < HEADERS[name].length) {
+    // 列追加（バージョンアップ）時に見出し行を自動補完
+    sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]).setFontWeight('bold').setBackground('#e6f4ec');
   }
+  HEADER_CHECKED_[name] = true;
   return sh;
 }
 
@@ -389,6 +396,12 @@ function canView_(site, user) {
 function siteOut_(s) {
   const o = {};
   HEADERS.Sites.forEach(function (k) { o[k] = s[k]; });
+  let g = [];
+  try { g = s.galleryJson ? JSON.parse(s.galleryJson) : []; } catch (e) { g = []; }
+  o.gallery = cleanGallery_(g);
+  delete o.galleryJson;
+  o.headerFocus = FOCUS.indexOf(s.headerFocus) >= 0 ? s.headerFocus : 'center';
+  o.calendarMode = CAL_MODES.indexOf(s.calendarMode) >= 0 ? s.calendarMode : 'calendar';
   return o;
 }
 
@@ -434,7 +447,10 @@ function saveSite(req) {
     description: str_(d.description, 5000), themeColor: /^#[0-9a-fA-F]{6}$/.test(d.themeColor || '') ? d.themeColor : '#22a06b',
     headerImageUrl: str_(d.headerImageUrl, 500), address: str_(d.address, 200), mapQuery: str_(d.mapQuery, 200),
     earthVideoUrl: str_(d.earthVideoUrl, 500), contact: str_(d.contact, 300), visibility: vis,
-    acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_()
+    acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_(),
+    headerFocus: FOCUS.indexOf(d.headerFocus) >= 0 ? d.headerFocus : 'center',
+    galleryJson: JSON.stringify(cleanGallery_(d.gallery)),
+    calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'calendar'
   };
   if (!data.title) throw new Error('サイト名を入力してください');
   return withLock_(function () {
@@ -751,6 +767,64 @@ function uploadImage(req) {
   if (bytes.length > 8 * 1024 * 1024) throw new Error('画像サイズが大きすぎます（8MBまで）');
   const f = saveBlob_(Utilities.newBlob(bytes, mime, u.userId + '_' + Date.now() + '.' + mime.split('/')[1]), 'images', true);
   return { fileId: f.getId(), url: imgUrl_(f.getId()) };
+}
+
+/* =========================================================
+ * 写真・絵の差し替え（v1.2.0）
+ * ========================================================= */
+const FOCUS = ['top', 'center', 'bottom'];
+const CAL_MODES = ['calendar', 'list', 'off']; // 空き状況カレンダー：初期表示カレンダー／初期表示一覧／表示しない
+
+function okImageUrl_(u) {
+  u = String(u || '').trim();
+  if (!u) return '';
+  if (!/^https:\/\/[^\s"'<>]+$/.test(u) || u.length > 500) throw new Error('画像のURLが正しくありません');
+  return u;
+}
+
+function cleanGallery_(g) {
+  return (Array.isArray(g) ? g : []).map(function (u) {
+    try { return okImageUrl_(u); } catch (e) { return ''; }
+  }).filter(String).slice(0, 12);
+}
+
+/** 自分がアップロードした写真の一覧（写真ライブラリ） */
+function listMyImages(req) {
+  const u = auth_(req);
+  const out = [];
+  const it = folder_('images').searchFiles("title contains '" + u.userId.replace(/'/g, '') + "' and trashed = false");
+  while (it.hasNext() && out.length < 200) {
+    const f = it.next();
+    if (!/^image\//.test(f.getMimeType())) continue;
+    out.push({ url: imgUrl_(f.getId()), time: f.getDateCreated().getTime() });
+  }
+  out.sort(function (a, b) { return b.time - a.time; });
+  return out.slice(0, 60);
+}
+
+/**
+ * 画像だけを差し替える（他の項目は変更しない）
+ * target: header（トップ画像。focusで表示位置）/ plan（予約枠の画像）/ gallery（フォトギャラリー配列）
+ */
+function setSiteImage(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const s = ownSite_(req.siteId, u);
+    if (req.target === 'header') {
+      const data = { updatedAt: now_() };
+      if (req.url !== undefined) data.headerImageUrl = okImageUrl_(req.url);
+      if (FOCUS.indexOf(req.focus) >= 0) data.headerFocus = req.focus;
+      update_('Sites', s._row, data);
+    } else if (req.target === 'plan') {
+      const p = rows_('Plans').filter(function (x) { return x.planId === req.planId && x.siteId === s.siteId; })[0];
+      if (!p) throw new Error('予約枠が見つかりません');
+      update_('Plans', p._row, { imageUrl: okImageUrl_(req.url), updatedAt: now_() });
+      update_('Sites', s._row, { updatedAt: now_() });
+    } else if (req.target === 'gallery') {
+      update_('Sites', s._row, { galleryJson: JSON.stringify(cleanGallery_(req.gallery)), updatedAt: now_() });
+    } else throw new Error('不明な対象です');
+    return siteOut_(findSite_(s.siteId));
+  });
 }
 
 /* =========================================================

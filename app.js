@@ -723,17 +723,21 @@
   }
 
   /* ---------- 予約枠 ---------- */
-  /* ---------- 予約の種類（日時指定／期間／時間枠） ---------- */
+  /* ---------- 予約枠フォーム（ステップ式・v1.5.0） ---------- */
   const BT_TEXT = {
-    fixed: { date: '日付（空欄＝日付指定なし）', start: '開始', end: '終了', cap: '定員（0＝無制限）', price: '料金（円）', min: '最短', max: '最長',
-      hint: 'イベントや開講日など、日時が決まっている予約枠です。' },
-    stay: { date: '受付開始日（最初の宿泊日）', endDate: '受付終了日（最後の宿泊日）', start: 'チェックイン時刻（表示用）', end: 'チェックアウト時刻（表示用）',
-      cap: '1泊あたりの受付数（部屋数など・0＝無制限）', price: '1泊あたりの料金（円）', min: '最短泊数', max: '最長泊数（0＝制限なし）',
-      hint: '宿泊・レンタルなど、お客様がカレンダーで「チェックイン日→チェックアウト日」を選んで予約します。空きは1泊ごとに計算します。' },
-    slot: { date: '開始日', endDate: '終了日（空欄＝開始日の1日のみ）', start: '受付開始時刻', end: '受付終了時刻',
-      cap: '1枠あたりの受付数（0＝無制限）', price: '1枠あたりの料金（円）', min: '最短枠数', max: '最長枠数（0＝制限なし）',
-      hint: '受付時間を「1時間あたりの区分数」で区切った時間枠を自動で作ります。お客様は日付→開始時刻→利用時間を選んで予約します。' }
+    fixed: { when: 'いつ？', date: '日付（空欄＝日付を決めない）', start: '開始時刻', end: '終了時刻', cap: '定員', uCap: '名', price: '料金', uPrice: '円',
+      hint: '日時が決まっている予約枠です。日付を空欄にすると「日付自由」のプランになります。',
+      times: [['10:00', '12:00'], ['13:00', '15:00'], ['18:00', '20:00'], ['', '']] },
+    stay: { when: 'いつからいつまで受け付ける？', date: '最初に泊まれる日', endDate: '最後に泊まれる日', start: 'チェックイン', end: 'チェックアウト',
+      cap: '1泊あたり何組（何室）まで？', uCap: '組', price: '1泊の料金', uPrice: '円／泊', min: '最短', max: '最長', unit: '泊',
+      hint: 'お客様はカレンダーで「チェックイン日 → チェックアウト日」をタップして予約します。空きは1泊ごとに数えます。',
+      times: [['15:00', '10:00'], ['14:00', '11:00'], ['16:00', '10:00']] },
+    slot: { when: 'いつ・何時から何時まで？', date: '開始日', endDate: '終了日（空欄＝この日だけ）', start: '受付開始', end: '受付終了',
+      cap: '1枠に何人（何組）まで？', uCap: '名', price: '1枠の料金', uPrice: '円／枠', min: '最短', max: '最長', unit: '枠',
+      hint: '受付時間を同じ長さの「枠」に区切ります。お客様は日付 → 開始時刻 → 利用時間を選んで予約します。',
+      times: [['09:00', '17:00'], ['10:00', '18:00'], ['10:00', '16:00'], ['13:00', '17:00']] }
   };
+  const curType = () => ($$('#btOptions input').find((r) => r.checked) || {}).value || 'fixed';
 
   function applyBookingType(type) {
     const f = $('#planForm');
@@ -741,25 +745,153 @@
     $$('#btOptions input').forEach((r) => (r.checked = r.value === type));
     $$('#planForm .bt-range').forEach((el) => el.classList.toggle('hidden', type === 'fixed'));
     $$('#planForm .bt-slot').forEach((el) => el.classList.toggle('hidden', type !== 'slot'));
-    $$('#planForm .bt-fixed').forEach((el) => el.classList.toggle('hidden', type === 'slot'));
+    $$('#planForm .bt-fixed').forEach((el) => el.classList.toggle('hidden', type !== 'fixed'));
+    $$('#quickPeriod [data-only]').forEach((el) => el.classList.toggle('hidden', el.dataset.only !== type));
+    $('#pfWhenTitle').textContent = t.when;
     $('#lDate').textContent = t.date; $('#lEndDate').textContent = t.endDate || '終了日';
     $('#lStart').textContent = t.start; $('#lEnd').textContent = t.end;
-    $('#lCap').textContent = t.cap; $('#lPrice').textContent = t.price;
-    $('#lMin').textContent = t.min; $('#lMax').textContent = t.max;
+    $('#lCap').textContent = t.cap; $('#uCap').textContent = t.uCap;
+    $('#lPrice').textContent = t.price; $('#uPrice').textContent = t.uPrice;
+    $('#lMin').textContent = t.min || '最短'; $('#lMax').textContent = t.max || '最長';
+    $('#uMin').textContent = t.unit || ''; $('#uMax').textContent = t.unit || '';
     $('#btHint').textContent = t.hint;
+    $('#quickTime').innerHTML = '<span class="quick-label">よく使う時間：</span>' + t.times.map(([a, b]) =>
+      `<button type="button" class="chip" data-time="${a}|${b}">${a ? (type === 'stay' ? `IN ${a}／OUT ${b}` : `${a}〜${b}`) : '時刻なし'}</button>`).join('');
     f.date.required = type !== 'fixed';
-    updateSlotPreview();
+    refreshPlanUI();
   }
 
-  function updateSlotPreview() {
+  /** フォームの値から予約枠オブジェクトを作る（プレビュー用） */
+  function formPlan() {
     const f = $('#planForm');
-    const type = ($$('#btOptions input').find((r) => r.checked) || {}).value;
-    const box = $('#slotPreview');
-    if (type !== 'slot') { box.textContent = ''; return; }
-    const L = 60 / Number(f.slotsPerHour.value || 1);
-    const a = toMin(f.startTime.value), b = toMin(f.endTime.value);
-    box.textContent = isNaN(a) || isNaN(b) || b - a < L ? `1枠＝${L}分。受付開始・終了時刻を入れると枠数を表示します。`
-      : `1枠＝${L}分 × ${Math.floor((b - a) / L)}枠（${f.startTime.value}〜${fromMin(a + Math.floor((b - a) / L) * L)}）が毎日できます。`;
+    const n = (v) => Number(v || 0);
+    return {
+      name: f.name.value.trim(), bookingType: curType(), date: f.date.value, endDate: f.endDate.value,
+      startTime: f.startTime.value, endTime: f.endTime.value, durationMin: n(f.durationMin.value),
+      capacity: n(f.capacity.value), price: n(f.price.value), slotsPerHour: n(f.slotsPerHour.value) || 1,
+      minUnits: Math.max(1, n(f.minUnits.value)), maxUnits: n(f.maxUnits.value),
+      closedWeekdays: $$('#closedWd input').filter((c) => c.checked).map((c) => c.value).join(','),
+      acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: n(f.cutoffHours.value), maxTotal: n(f.maxTotal.value),
+      description: f.description.value.trim(), imageUrl: f.imageUrl.value, status: f.closed.checked ? 'closed' : 'open', reserved: 0
+    };
+  }
+
+  /** 入力に合わせて、チップの状態・時間枠の図・プレビュー・注意を更新 */
+  function refreshPlanUI() {
+    const f = $('#planForm');
+    const p = formPlan();
+    const type = p.bookingType;
+    const L = 60 / p.slotsPerHour;
+    // チップの選択状態
+    $$('#slotLenChips [data-sph]').forEach((c) => c.classList.toggle('active', Number(c.dataset.sph) === p.slotsPerHour));
+    $$('#planForm [data-zero]').forEach((c) => c.classList.toggle('active', !Number(f[c.dataset.zero].value)));
+    $$('#quickTime [data-time]').forEach((c) => c.classList.toggle('active', c.dataset.time === `${p.startTime}|${p.endTime}`));
+    const cw = p.closedWeekdays;
+    $$('#planForm [data-wd]').forEach((c) => c.classList.toggle('active', c.dataset.wd === cw));
+    // 時間枠の図
+    const a = toMin(p.startTime), b = toMin(p.endTime);
+    const count = !isNaN(a) && !isNaN(b) && b > a ? Math.floor((b - a) / L) : 0;
+    const hours = (b - a) / 60, every = (window.innerWidth < 600 ? 3 : 1.5) * Math.max(1, Math.ceil(hours / 8)) * 60; // ラベルが重ならない間隔
+    $('#slotTimeline').innerHTML = type === 'slot' && count ? `<div class="tl">${Array.from({ length: Math.min(count, 96) }, (_, i) => {
+      const t = a + i * L;
+      const lab = t % 60 === 0 && (t - a) % (Math.round(every / 60) * 60 || 60) === 0;
+      return `<span class="tl-b ${t % 60 === 0 ? 'hour' : ''}" title="${fromMin(t)}〜${fromMin(t + L)}">${lab ? `<i>${fromMin(t)}</i>` : ''}</span>`;
+    }).join('')}</div>` : '';
+    $('#slotPreview').textContent = type !== 'slot' ? '' : count ? `1枠＝${L}分 × ${count}枠（${p.startTime}〜${fromMin(a + count * L)}）が毎日できます。` : `1枠＝${L}分。受付開始・終了の時刻を入れると枠が表示されます。`;
+    // 最短・最長の説明
+    const u = type === 'stay' ? '泊' : '枠';
+    $('#minmaxHint').textContent = type === 'fixed' ? '' : type === 'slot'
+      ? `1回の予約で ${p.minUnits * L}分（${p.minUnits}枠）〜 ${p.maxUnits ? `${p.maxUnits * L}分（${p.maxUnits}枠）` : '受付終了まで'} 利用できます。`
+      : `1回の予約で ${p.minUnits}${u} 〜 ${p.maxUnits ? p.maxUnits + u : '何泊でも'} 予約できます。`;
+    // 自動受付停止のまとめ
+    const at = acceptText(p);
+    $('#autoStopSum').textContent = at || '設定なし（満員・期間終了で自動停止）';
+    // プレビュー
+    const warn = planWarnings(p);
+    const a2 = p.status === 'closed' ? { ...RANKS[0], label: '受付停止中' } : { ...RANKS[3], label: type === 'fixed' && p.capacity ? `空きあり（あと${p.capacity}名）` : '受付中' };
+    $('#planPreview').innerHTML = `<p class="pf-sentence">${planSentence(p)}</p>
+      <div class="pub-plan mini">
+        ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="">` : ''}
+        <div class="b">
+          <b>${esc(p.name || '（プラン名）')}</b>
+          ${BT_BADGE[type] ? `<span class="bt-badge">${BT_BADGE[type]}</span>` : ''}
+          <span class="meta">📅 ${esc(planWhen(p))}</span>
+          ${at ? `<span class="meta">🕘 ${esc(at)}</span>` : ''}
+          <span class="price">${priceText(p)}</span>
+          <span class="avail ${a2.cls}">${a2.mark} ${a2.label}</span>
+          <span class="btn fake">${type === 'stay' ? '日程を選んで予約' : type === 'slot' ? '時間を選んで予約' : '予約する'}</span>
+        </div></div>`;
+    $('#planWarn').innerHTML = warn.map((w) => `<li>⚠️ ${esc(w)}</li>`).join('');
+  }
+  const updateSlotPreview = refreshPlanUI;
+
+  /** 予約枠を日本語の文章で説明 */
+  function planSentence(p) {
+    const cw = String(p.closedWeekdays || '').split(',').filter(Boolean).map((x) => wd[x]).join('・');
+    const yenS = (v) => (v ? Number(v).toLocaleString() + '円' : '無料（要相談）');
+    if (p.bookingType === 'stay') {
+      if (!p.date || !p.endDate) return '🛏️ 「最初に泊まれる日」と「最後に泊まれる日」を入れてください。';
+      return `🛏️ <b>${fmtDate(p.date)}〜${fmtDate(p.endDate)}</b> の間、1泊ごとに<b>${p.capacity ? p.capacity + '組' : '何組でも'}</b>まで予約を受け付けます。`
+        + `料金は<b>1泊${yenS(p.price)}</b>、<b>${p.minUnits}泊〜${p.maxUnits ? p.maxUnits + '泊' : '何泊でも'}</b>${cw ? `、<b>${cw}曜日</b>は休み` : ''}です。`;
+    }
+    if (p.bookingType === 'slot') {
+      const L = 60 / p.slotsPerHour, a = toMin(p.startTime), b = toMin(p.endTime);
+      if (!p.date || isNaN(a) || isNaN(b) || b - a < L) return '⏱️ 開始日と受付時間（開始・終了）を入れてください。';
+      const n = Math.floor((b - a) / L);
+      return `⏱️ <b>${fmtDate(p.date)}${p.endDate && p.endDate !== p.date ? '〜' + fmtDate(p.endDate) + 'の毎日' : 'の1日'}</b>、<b>${p.startTime}〜${p.endTime}</b> を<b>${L}分ごと（1日${n}枠）</b>に区切り、`
+        + `1枠に<b>${p.capacity ? p.capacity + '名' : '何名でも'}</b>まで受け付けます。料金は<b>1枠${yenS(p.price)}</b>${p.maxUnits ? `、最長<b>${p.maxUnits * L}分</b>まで続けて予約できます` : ''}${cw ? `。<b>${cw}曜日</b>は休み` : ''}です。`;
+    }
+    return `📅 ${p.date ? `<b>${fmtDate(p.date)}${p.startTime ? ' ' + fmtTime(p) : ''}</b> の` : '<b>日付自由</b>の'}予約枠です。`
+      + `定員<b>${p.capacity ? p.capacity + '名' : 'なし'}</b>、料金<b>${yenS(p.price)}</b>${p.durationMin ? `、所要<b>${p.durationMin}分</b>` : ''}。`;
+  }
+
+  function planWarnings(p) {
+    const w = [];
+    if (!p.name) w.push('プラン名を入れてください');
+    if (p.bookingType === 'stay') {
+      if (!p.date) w.push('最初に泊まれる日を入れてください');
+      if (!p.endDate) w.push('最後に泊まれる日を入れてください');
+    }
+    if (p.bookingType === 'slot') {
+      if (!p.date) w.push('開始日を入れてください');
+      if (!p.startTime || !p.endTime) w.push('受付開始・終了の時刻を入れてください');
+      else if (toMin(p.endTime) - toMin(p.startTime) < 60 / p.slotsPerHour) w.push('受付時間が1枠より短くなっています');
+    }
+    if (p.endDate && p.date && p.endDate < p.date) w.push('終了日が開始日より前になっています');
+    if (p.bookingType === 'fixed' && p.startTime && p.endTime && p.endTime <= p.startTime) w.push('終了時刻が開始時刻より前になっています');
+    if (p.bookingType !== 'fixed' && p.maxUnits && p.maxUnits < p.minUnits) w.push('最長が最短より短くなっています');
+    if (p.acceptFrom && p.acceptUntil && p.acceptUntil <= p.acceptFrom) w.push('受付締切が受付開始より前になっています');
+    if (p.date && p.bookingType !== 'stay' && (p.endDate || p.date) < todayStr()) w.push('過去の日付になっています');
+    return w;
+  }
+
+  /** ステッパー・チップ・かんたん入力 */
+  function bindPlanFormUI() {
+    const f = $('#planForm');
+    f.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.d) {
+        const st = b.closest('.stepper'), inp = st.querySelector('input');
+        const step = Number(st.dataset.step || 1), min = Number(st.dataset.min || 0);
+        inp.value = Math.max(min, Number(inp.value || 0) + Number(b.dataset.d) * step);
+      } else if (b.dataset.zero) f[b.dataset.zero].value = 0;
+      else if (b.dataset.sph) f.slotsPerHour.value = b.dataset.sph;
+      else if (b.dataset.time !== undefined) { const [x, y] = b.dataset.time.split('|'); f.startTime.value = x; f.endTime.value = y; }
+      else if (b.dataset.wd !== undefined) { const v = b.dataset.wd.split(','); $$('#closedWd input').forEach((c) => (c.checked = v.includes(c.value))); }
+      else if (b.dataset.period) {
+        if (!f.date.value) f.date.value = todayStr();
+        const d0 = f.date.value, k = b.dataset.period;
+        let end = '';
+        if (k === '1') end = curType() === 'slot' ? '' : d0;
+        else if (k === '7') end = addDays(d0, 6);
+        else if (k === 'ye') end = `${d0.slice(0, 4)}-12-31`;
+        else { const m = parseInt(k, 10), x = new Date(d0 + 'T00:00:00'); x.setMonth(x.getMonth() + m); end = addDays(ymd(x), -1); }
+        f.endDate.value = end;
+      } else return;
+      refreshPlanUI();
+    });
+    f.addEventListener('input', refreshPlanUI);
+    f.addEventListener('change', refreshPlanUI);
   }
 
   function resetPlanForm() {
@@ -769,6 +901,7 @@
     applyBookingType($('#siteIndustry').value === 'hotel' ? 'stay' : 'fixed');
     setThumb($('#planImgPreview'), '');
     $('#planFormTitle').textContent = '予約枠を追加';
+    refreshPlanUI();
   }
 
   function fillPlanForm(p) {
@@ -796,6 +929,7 @@
     applyBookingType(p.bookingType || 'fixed');
     setThumb($('#planImgPreview'), p.imageUrl);
     Object.entries(p.extra || {}).forEach(([k, v]) => { const el = f['extra_' + k]; if (el) el.value = v; });
+    refreshPlanUI();
     $('#planFormTitle').textContent = p.planId ? '予約枠を編集' : '予約枠を追加（AI読み取り結果）';
     f.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -889,13 +1023,13 @@
       const r = await pickImage({ title: '予約枠の画像を選ぶ', current: f.imageUrl.value });
       if (r === null) return;
       f.imageUrl.value = r ? r.url : ''; setThumb($('#planImgPreview'), r ? (r.dataUrl || r.url) : '');
+      refreshPlanUI();
       toast(r ? '画像を設定しました（「この予約枠を保存」で確定）' : '画像を外しました（「この予約枠を保存」で確定）');
     };
-    $('#planImgClear').onclick = () => { $('#planForm').imageUrl.value = ''; setThumb($('#planImgPreview'), ''); };
+    $('#planImgClear').onclick = () => { $('#planForm').imageUrl.value = ''; setThumb($('#planImgPreview'), ''); refreshPlanUI(); };
 
     $('#btOptions').addEventListener('change', (e) => applyBookingType(e.target.value));
-    ['startTime', 'endTime', 'slotsPerHour'].forEach((n) => $('#planForm')[n].addEventListener('input', updateSlotPreview));
-    $('#planForm').slotsPerHour.addEventListener('change', updateSlotPreview);
+    bindPlanFormUI();
     $('#editorPlanMode').onclick = (e) => { const b = e.target.closest('[data-mode]'); if (b) setEditorPlanMode(b.dataset.mode); };
 
     // 写真からAI登録

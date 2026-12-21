@@ -229,79 +229,189 @@
         </div>
         <div id="aiItems" class="ai-items hidden"></div>
 
-        <form id="planForm" class="plan-form">
-          <h3 id="planFormTitle">予約枠を追加</h3>
+        <form id="planForm" class="plan-form pf">
+          <div class="pf-title"><h3 id="planFormTitle">予約枠を追加</h3><span class="muted small">上から順に埋めていけばOK。右下（スマホは下）にお客様への見え方が出ます。</span></div>
           <input type="hidden" name="planId">
           <input type="hidden" name="imageUrl">
-          <label><span data-plan-label>プラン名</span> <span class="req">必須</span><input name="name" maxlength="100" required></label>
-          <div class="field">
-            <span class="field-label">予約の種類</span>
-            <div class="bt-options" id="btOptions">
-              <label class="bt-opt"><input type="radio" name="bookingType" value="fixed" checked><div><b>📅 日時指定</b><small>イベント・回・コースなど</small></div></label>
-              <label class="bt-opt"><input type="radio" name="bookingType" value="stay"><div><b>🛏️ 期間予約</b><small>宿泊・レンタルなど（泊・日単位）</small></div></label>
-              <label class="bt-opt"><input type="radio" name="bookingType" value="slot"><div><b>⏱️ 時間枠予約</b><small>1時間・30分・15分など区切り</small></div></label>
+          <input type="hidden" name="slotsPerHour" value="1">
+
+          <div class="pf-grid">
+          <div class="pf-steps">
+          <!-- ① なにを -->
+          <section class="pf-step">
+            <div class="pf-num">1</div>
+            <div class="pf-body">
+              <h4>なにを予約してもらう？</h4>
+              <label><span data-plan-label>プラン名</span> <span class="req">必須</span><input name="name" maxlength="100" required placeholder="例：焚火台レンタル、森のコテージ泊、クリスマス焚火会"></label>
+              <span class="field-label">予約のしかた</span>
+              <div class="bt-options" id="btOptions">
+                <label class="bt-opt"><input type="radio" name="bookingType" value="fixed" checked>
+                  <div><span class="bt-ico">📅</span><b>日時が決まっている</b><small>イベント・教室の回・コースなど</small><span class="bt-eg">例）12/24 18:00〜 焚火会</span></div></label>
+                <label class="bt-opt"><input type="radio" name="bookingType" value="stay">
+                  <div><span class="bt-ico">🛏️</span><b>何泊・何日と期間で</b><small>宿泊・コテージ・レンタル品</small><span class="bt-eg">例）12/26 IN → 12/28 OUT（2泊）</span></div></label>
+                <label class="bt-opt"><input type="radio" name="bookingType" value="slot">
+                  <div><span class="bt-ico">⏱️</span><b>時間を区切って</b><small>1時間・30分・15分ごとの枠</small><span class="bt-eg">例）10:00〜10:30 の枠</span></div></label>
+              </div>
+              <p class="muted small" id="btHint"></p>
             </div>
-            <p class="muted small" id="btHint"></p>
-          </div>
-          <div class="auto-col">
-            <label><span id="lDate">日付（空欄＝日付指定なし）</span><input type="date" name="date"></label>
-            <label class="bt-range"><span id="lEndDate">終了日</span><input type="date" name="endDate"></label>
-            <label><span id="lStart">開始</span><input type="time" name="startTime"></label>
-            <label><span id="lEnd">終了</span><input type="time" name="endTime"></label>
-          </div>
-          <div class="auto-col">
-            <label class="bt-fixed">所要時間（分）<input type="number" name="durationMin" min="0" inputmode="numeric"></label>
-            <label class="bt-slot">1時間あたりの区分数
-              <select name="slotsPerHour">
-                <option value="1">1（1時間単位）</option>
-                <option value="2">2（30分単位）</option>
-                <option value="3">3（20分単位）</option>
-                <option value="4">4（15分単位）</option>
-                <option value="6">6（10分単位）</option>
-                <option value="12">12（5分単位）</option>
-              </select>
-            </label>
-            <label><span id="lCap">定員（0＝無制限）</span><input type="number" name="capacity" min="0" inputmode="numeric"></label>
-            <label><span id="lPrice">料金（円）</span><input type="number" name="price" min="0" inputmode="numeric"></label>
-            <label class="bt-range"><span id="lMin">最短</span><input type="number" name="minUnits" min="1" value="1" inputmode="numeric"></label>
-            <label class="bt-range"><span id="lMax">最長（0＝制限なし）</span><input type="number" name="maxUnits" min="0" value="0" inputmode="numeric"></label>
-          </div>
-          <div class="field bt-range">
-            <span class="field-label">定休日（予約を受け付けない曜日）</span>
-            <div class="wd-checks" id="closedWd">
-              <label><input type="checkbox" value="0">日</label><label><input type="checkbox" value="1">月</label><label><input type="checkbox" value="2">火</label><label><input type="checkbox" value="3">水</label><label><input type="checkbox" value="4">木</label><label><input type="checkbox" value="5">金</label><label><input type="checkbox" value="6">土</label>
+          </section>
+
+          <!-- ② いつ -->
+          <section class="pf-step">
+            <div class="pf-num">2</div>
+            <div class="pf-body">
+              <h4 id="pfWhenTitle">いつ？</h4>
+              <div class="range-row">
+                <label><span id="lDate">日付</span><input type="date" name="date"></label>
+                <span class="range-sep bt-range">〜</span>
+                <label class="bt-range"><span id="lEndDate">終了日</span><input type="date" name="endDate"></label>
+              </div>
+              <div class="quick bt-range" id="quickPeriod">
+                <span class="quick-label">期間をかんたん入力：</span>
+                <button type="button" class="chip" data-period="1" data-only="slot">この日だけ</button>
+                <button type="button" class="chip" data-period="7">1週間</button>
+                <button type="button" class="chip" data-period="1m">1か月</button>
+                <button type="button" class="chip" data-period="3m">3か月</button>
+                <button type="button" class="chip" data-period="ye">年末まで</button>
+              </div>
+              <div class="range-row">
+                <label><span id="lStart">開始</span><input type="time" name="startTime" step="300"></label>
+                <span class="range-sep">〜</span>
+                <label><span id="lEnd">終了</span><input type="time" name="endTime" step="300"></label>
+              </div>
+              <div class="quick" id="quickTime"></div>
+
+              <div class="bt-slot">
+                <span class="field-label">1枠の長さ <span class="muted small">（＝1時間あたりの区分数）</span></span>
+                <div class="chips" id="slotLenChips">
+                  <button type="button" class="chip big" data-sph="1">60分<small>1時間に1枠</small></button>
+                  <button type="button" class="chip big" data-sph="2">30分<small>1時間に2枠</small></button>
+                  <button type="button" class="chip big" data-sph="3">20分<small>1時間に3枠</small></button>
+                  <button type="button" class="chip big" data-sph="4">15分<small>1時間に4枠</small></button>
+                  <button type="button" class="chip big" data-sph="6">10分<small>1時間に6枠</small></button>
+                  <button type="button" class="chip big" data-sph="12">5分<small>1時間に12枠</small></button>
+                </div>
+                <div class="slot-timeline" id="slotTimeline"></div>
+                <p class="muted small" id="slotPreview"></p>
+              </div>
+
+              <div class="bt-fixed field">
+                <span class="field-label">所要時間</span>
+                <div class="stepper-row">
+                  <div class="stepper" data-step="15"><button type="button" data-d="-1" aria-label="減らす">−</button><input type="number" name="durationMin" min="0" inputmode="numeric" placeholder="0"><span class="unit">分</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                  <button type="button" class="chip zero" data-zero="durationMin">指定なし</button>
+                </div>
+              </div>
+
+              <div class="bt-range field">
+                <span class="field-label">お休みの曜日 <span class="muted small">（この曜日は予約できません）</span></span>
+                <div class="wd-checks" id="closedWd">
+                  <label><input type="checkbox" value="0">日</label><label><input type="checkbox" value="1">月</label><label><input type="checkbox" value="2">火</label><label><input type="checkbox" value="3">水</label><label><input type="checkbox" value="4">木</label><label><input type="checkbox" value="5">金</label><label><input type="checkbox" value="6">土</label>
+                </div>
+                <div class="quick"><button type="button" class="chip" data-wd="">休みなし</button><button type="button" class="chip" data-wd="0,6">土日休み</button><button type="button" class="chip" data-wd="1,2,3,4,5">平日休み</button><button type="button" class="chip" data-wd="3">水曜休み</button></div>
+              </div>
             </div>
-            <p class="muted small" id="slotPreview"></p>
-          </div>
-          <div id="extraFields" class="two-col"></div>
-          <label>説明
-            <div class="voice-field">
-              <textarea name="description" id="planDesc" rows="3"></textarea>
-              <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="planDesc">🎙️ 音声入力</button></div>
+          </section>
+
+          <!-- ③ 何人・いくら -->
+          <section class="pf-step">
+            <div class="pf-num">3</div>
+            <div class="pf-body">
+              <h4>何人まで？ いくら？</h4>
+              <div class="pf-two">
+                <div class="field">
+                  <span class="field-label" id="lCap">定員</span>
+                  <div class="stepper-row">
+                    <div class="stepper" data-step="1"><button type="button" data-d="-1" aria-label="減らす">−</button><input type="number" name="capacity" min="0" inputmode="numeric" placeholder="0"><span class="unit" id="uCap">名</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                    <button type="button" class="chip zero" data-zero="capacity">制限なし</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <span class="field-label" id="lPrice">料金</span>
+                  <div class="stepper-row">
+                    <div class="stepper" data-step="100"><button type="button" data-d="-1" aria-label="減らす">−</button><span class="unit pre">¥</span><input type="number" name="price" min="0" inputmode="numeric" placeholder="0"><span class="unit" id="uPrice">円</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                    <button type="button" class="chip zero" data-zero="price">無料・要相談</button>
+                  </div>
+                </div>
+              </div>
+              <div class="pf-two bt-range">
+                <div class="field">
+                  <span class="field-label" id="lMin">最短</span>
+                  <div class="stepper" data-step="1" data-min="1"><button type="button" data-d="-1" aria-label="減らす">−</button><input type="number" name="minUnits" min="1" value="1" inputmode="numeric"><span class="unit" id="uMin">泊</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                </div>
+                <div class="field">
+                  <span class="field-label" id="lMax">最長</span>
+                  <div class="stepper-row">
+                    <div class="stepper" data-step="1"><button type="button" data-d="-1" aria-label="減らす">−</button><input type="number" name="maxUnits" min="0" value="0" inputmode="numeric"><span class="unit" id="uMax">泊</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                    <button type="button" class="chip zero" data-zero="maxUnits">制限なし</button>
+                  </div>
+                </div>
+              </div>
+              <p class="muted small" id="minmaxHint"></p>
             </div>
-          </label>
-          <div class="field">
-            <span class="field-label">画像</span>
-            <div class="image-pick"><img id="planImgPreview" class="thumb hidden" alt="">
-              <div class="row-gap"><button type="button" class="btn ghost small" id="planImgPick">🖼️ 選ぶ・差し替え</button><button type="button" class="link-btn" id="planImgClear">外す</button></div></div>
-          </div>
-          <div class="auto-stop">
-            <h4>⏹️ 自動受付停止 <span class="muted small">（条件を満たすと自動で受付を止めます。空欄・0＝使わない）</span></h4>
-            <div class="auto-col">
-              <label>受付開始日時<input type="datetime-local" name="acceptFrom"></label>
-              <label>受付締切日時<input type="datetime-local" name="acceptUntil"></label>
-              <label>開始の何時間前で締切<select name="cutoffHours">
-                <option value="0">締切なし（開始まで）</option><option value="1">1時間前</option><option value="2">2時間前</option><option value="3">3時間前</option>
-                <option value="6">6時間前</option><option value="12">12時間前</option><option value="24">1日前（前日の同時刻）</option><option value="48">2日前</option>
-                <option value="72">3日前</option><option value="168">7日前</option></select></label>
-              <label>受付人数の上限（合計）<input type="number" name="maxTotal" min="0" inputmode="numeric" placeholder="0＝上限なし"></label>
+          </section>
+
+          <!-- ④ 受付期間 -->
+          <section class="pf-step">
+            <div class="pf-num">4</div>
+            <div class="pf-body">
+              <details class="auto-stop" id="autoStopBox">
+                <summary><b>⏹️ いつまで受け付ける？（自動受付停止）</b><span class="muted small" id="autoStopSum">設定なし（満員・期間終了で自動停止）</span></summary>
+                <div class="range-row">
+                  <label>受付開始日時<input type="datetime-local" name="acceptFrom"></label>
+                  <span class="range-sep">〜</span>
+                  <label>受付締切日時<input type="datetime-local" name="acceptUntil"></label>
+                </div>
+                <label>開始の何時間前で締め切る？<select name="cutoffHours">
+                  <option value="0">締め切らない（開始直前まで受付）</option><option value="1">1時間前</option><option value="2">2時間前</option><option value="3">3時間前</option>
+                  <option value="6">6時間前</option><option value="12">12時間前</option><option value="24">1日前（前日の同時刻）</option><option value="48">2日前</option>
+                  <option value="72">3日前</option><option value="168">7日前</option></select></label>
+                <div class="field">
+                  <span class="field-label">受付人数の上限（合計）</span>
+                  <div class="stepper-row">
+                    <div class="stepper" data-step="1"><button type="button" data-d="-1" aria-label="減らす">−</button><input type="number" name="maxTotal" min="0" inputmode="numeric" placeholder="0"><span class="unit">名</span><button type="button" data-d="1" aria-label="増やす">＋</button></div>
+                    <button type="button" class="chip zero" data-zero="maxTotal">上限なし</button>
+                  </div>
+                </div>
+                <p class="muted small" id="autoStopHint">定員に達したとき・受付期間が過ぎたときも自動で「受付終了」になります。キャンセルが出たり期間を延ばしたりすると自動で受付が再開します。</p>
+              </details>
+              <label class="check"><input type="checkbox" name="closed"> 手動で受付を停止する（条件に関係なく止めます）</label>
             </div>
-            <p class="muted small" id="autoStopHint">定員に達したとき・受付期間が過ぎたときも自動で「受付終了」になります。キャンセルが出たり期間を延ばしたりすると自動で受付が再開します。</p>
+          </section>
+
+          <!-- ⑤ 説明 -->
+          <section class="pf-step">
+            <div class="pf-num">5</div>
+            <div class="pf-body">
+              <h4>お客様への説明・写真 <span class="muted small">（任意）</span></h4>
+              <div id="extraFields" class="two-col"></div>
+              <label>説明
+                <div class="voice-field">
+                  <textarea name="description" id="planDesc" rows="3" placeholder="内容・持ち物・注意など"></textarea>
+                  <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="planDesc">🎙️ 音声入力</button></div>
+                </div>
+              </label>
+              <div class="field">
+                <span class="field-label">写真</span>
+                <div class="image-pick"><img id="planImgPreview" class="thumb hidden" alt="">
+                  <div class="row-gap"><button type="button" class="btn ghost small" id="planImgPick">🖼️ 選ぶ・差し替え</button><button type="button" class="link-btn" id="planImgClear">外す</button></div></div>
+              </div>
+            </div>
+          </section>
           </div>
-          <label class="check"><input type="checkbox" name="closed"> 手動で受付を停止する（条件に関係なく止めます）</label>
-          <div class="row-gap">
-            <button class="btn primary" type="submit">この予約枠を保存</button>
-            <button class="btn ghost" type="button" id="planResetBtn">クリア</button>
+
+          <!-- プレビュー -->
+          <aside class="pf-preview">
+            <div class="pf-preview-in">
+              <p class="pf-preview-title">👀 お客様にはこう見えます</p>
+              <div id="planPreview"></div>
+              <ul class="pf-warn" id="planWarn"></ul>
+              <div class="row-gap">
+                <button class="btn primary" type="submit">この予約枠を保存</button>
+                <button class="btn ghost" type="button" id="planResetBtn">クリア</button>
+              </div>
+            </div>
+          </aside>
           </div>
         </form>
 

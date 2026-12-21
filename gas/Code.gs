@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -416,7 +416,7 @@ function siteOut_(s) {
   o.gallery = cleanGallery_(g);
   delete o.galleryJson;
   o.headerFocus = FOCUS.indexOf(s.headerFocus) >= 0 ? s.headerFocus : 'center';
-  o.calendarMode = CAL_MODES.indexOf(s.calendarMode) >= 0 ? s.calendarMode : 'calendar';
+  o.calendarMode = CAL_MODES.indexOf(s.calendarMode) >= 0 ? s.calendarMode : 'week';
   return o;
 }
 
@@ -524,7 +524,7 @@ function saveSite(req) {
     acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_(),
     headerFocus: FOCUS.indexOf(d.headerFocus) >= 0 ? d.headerFocus : 'center',
     galleryJson: JSON.stringify(cleanGallery_(d.gallery)),
-    calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'calendar',
+    calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'week',
     brandName: str_(d.brandName, 40), brandMark: mark_(d.brandMark), brandLogo: okImageUrl_(d.brandLogo),
     showOperator: d.showOperator === 'off' ? 'off' : 'on'
   };
@@ -927,7 +927,7 @@ function uploadImage(req) {
  * 写真・絵の差し替え（v1.2.0）
  * ========================================================= */
 const FOCUS = ['top', 'center', 'bottom'];
-const CAL_MODES = ['calendar', 'list', 'off']; // 空き状況カレンダー：初期表示カレンダー／初期表示一覧／表示しない
+const CAL_MODES = ['week', 'calendar', 'day', 'list', 'off']; // 空き状況：最初に 週の時間割／月カレンダー／日／一覧 を表示、または表示しない
 
 function okImageUrl_(u) {
   u = String(u || '').trim();

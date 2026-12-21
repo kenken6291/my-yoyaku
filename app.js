@@ -430,7 +430,7 @@
     $('#siteHeaderUrl').value = s.headerImageUrl || '';
     setThumb($('#siteHeaderPreview'), s.headerImageUrl);
     $$('#focusRow input').forEach((r) => (r.checked = r.value === (s.headerFocus || 'center')));
-    $('#siteCalMode').value = s.calendarMode || 'calendar';
+    $('#siteCalMode').value = s.calendarMode || 'week';
     $('#siteBrandName').value = s.brandName || '';
     $('#siteBrandMark').value = s.brandMark || '';
     $('#siteBrandLogo').value = s.brandLogo || '';
@@ -1570,7 +1570,7 @@
     const dated = d.plans.filter((p) => p.date);
     const calOn = s.calendarMode !== 'off' && dated.length > 0;
     if (!calOn) state.pub.mode = 'list';
-    else if (state.pub.siteId !== s.siteId) state.pub.mode = s.calendarMode === 'list' ? 'list' : 'calendar';
+    else if (state.pub.siteId !== s.siteId) state.pub.mode = ['week', 'calendar', 'day', 'list'].includes(s.calendarMode) ? s.calendarMode : 'week';
     if (state.pub.siteId !== s.siteId) {
       state.pub.siteId = s.siteId; state.pub.month = ''; state.pub.date = '';
     }
@@ -1598,7 +1598,10 @@
         ${d.isOwner && !gallery.length ? '<p class="muted small">写真を追加すると、ここにギャラリーとして表示されます（運営者にだけ見えています）。</p>' : ''}</div>` : ''}
       <div class="pub-section">
         <div class="list-head"><h2>ご予約・空き状況（24時間受付）</h2>
-          ${calOn ? `<div class="view-toggle" id="pubMode"><button data-mode="calendar">📅 カレンダー</button><button data-mode="list">📋 一覧</button></div>` : ''}
+          ${calOn ? `<div class="view-bar" id="pubMode">
+            <div class="seg icon"><button data-mode="grid" title="カレンダーで見る" aria-label="カレンダー">▦</button><button data-mode="list" title="一覧で見る" aria-label="一覧">☰</button></div>
+            <div class="seg" id="pubRange"><button data-mode="calendar">月</button><button data-mode="week">週</button><button data-mode="day">日</button></div>
+          </div>` : ''}
         </div>
         ${d.isOwner && d.plans.some((p) => !p.capacity) ? '<p class="owner-hint">💡 定員が0（無制限）の予約枠は「残り○名」が表示されません。予約枠の編集で定員を入れると空き状況が表示されます（このメッセージは運営者にだけ見えています）。</p>' : ''}
         <div id="pubCal"></div>
@@ -1627,7 +1630,11 @@
     });
     $('#pubMode')?.addEventListener('click', (e) => {
       const b = e.target.closest('[data-mode]'); if (!b) return;
-      state.pub.mode = b.dataset.mode; renderPubReserve();
+      const m = b.dataset.mode;
+      if (m === 'grid') state.pub.mode = state.pub.lastCal || 'week';
+      else state.pub.mode = m;
+      if (m !== 'list' && m !== 'grid') state.pub.lastCal = m;
+      renderPubReserve();
     });
     // ギャラリー（拡大表示）
     $$('.pub-gallery [data-g]').forEach((b) => (b.onclick = () => openLightbox(gallery, Number(b.dataset.g), d.isOwner)));
@@ -1674,9 +1681,28 @@
   function renderPubReserve() {
     const d = state.publicData;
     const visible = d.plans.filter((p) => d.isOwner || p.status !== 'closed');
-    $$('#pubMode [data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.pub.mode));
+    const mode = state.pub.mode;
+    $$('#pubMode [data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode || (b.dataset.mode === 'grid' && mode !== 'list')));
+    $('#pubRange')?.classList.toggle('hidden', mode === 'list');
     const cal = $('#pubCal'), filter = $('#pubFilter'), title = $('#pubPlansTitle'), free = $('#pubFree');
-    if (state.pub.mode === 'calendar') {
+    if (mode === 'week' || mode === 'day') {
+      filter.innerHTML = ''; title.classList.add('hidden'); $('#pubPlans').innerHTML = '';
+      const today = todayStr();
+      if (!state.pub.wstart || state.pub.wstart < today) state.pub.wstart = today;
+      const n = mode === 'week' ? 7 : 1;
+      const lastDate = Object.keys(plansByDay(visible)).sort().pop() || today;
+      renderTimetable(cal, visible, {
+        start: state.pub.wstart, days: n, owner: d.isOwner,
+        canPrev: state.pub.wstart > today, canNext: addDays(state.pub.wstart, n) <= lastDate,
+        onNav: (k) => { state.pub.wstart = k < 0 ? (addDays(state.pub.wstart, -n) < today ? today : addDays(state.pub.wstart, -n)) : addDays(state.pub.wstart, n); renderPubReserve(); },
+        onPick: (planId, day, t) => openBooking(planId, day, t)
+      });
+      const undated = visible.filter((p) => !p.date);
+      free.innerHTML = undated.length ? `<h3 class="plans-title">📌 日付指定なしのプラン（いつでも予約）</h3><div class="pub-plans" id="pubFreePlans"></div>` : '';
+      if (undated.length) renderPlanCards($('#pubFreePlans'), undated);
+      return;
+    }
+    if (mode === 'calendar') {
       filter.innerHTML = '';
       const dated = visible.filter((p) => p.date);
       if (!state.pub.date) state.pub.date = firstOpenDay(dated);
@@ -1762,7 +1788,8 @@
     { cls: 'few', mark: '△', label: '残りわずか', full: false, rank: 2 },
     { cls: 'ok', mark: '◎', label: '空きあり', full: false, rank: 3 }
   ];
-  const rankByLeft = (left, cap) => (left === Infinity ? 3 : left <= 0 ? 1 : left <= Math.max(1, Math.ceil(cap * 0.2)) ? 2 : 3);
+  // 定員が少ない（2以下）ときは、空きがあれば◎。3以上で残り2割以下なら△
+  const rankByLeft = (left, cap) => (left === Infinity ? 3 : left <= 0 ? 1 : cap >= 3 && left <= Math.max(1, Math.ceil(cap * 0.2)) ? 2 : 3);
 
   /** 予約枠の日時の表示 */
   function planWhen(p) {
@@ -1856,7 +1883,7 @@
     if (p.date && p.date < todayStr()) return { ...RANKS[0], label: '受付終了' };
     if (p.remaining === null || p.remaining === undefined) return { ...RANKS[3], label: '受付中' };
     if (p.remaining <= 0) return { ...RANKS[1] };
-    if (p.remaining <= Math.max(1, Math.ceil(p.capacity * 0.2))) return { ...RANKS[2], label: `残りわずか（あと${p.remaining}名）` };
+    if (p.capacity >= 3 && p.remaining <= Math.max(1, Math.ceil(p.capacity * 0.2))) return { ...RANKS[2], label: `残りわずか（あと${p.remaining}名）` };
     return { ...RANKS[3], label: `空きあり（あと${p.remaining}名）` };
   }
 
@@ -1886,6 +1913,78 @@
     const m = plansByDay(plans), today = todayStr();
     const days = Object.keys(m).filter((d) => d >= today).sort();
     return days.find((d) => m[d].some((p) => (availOnDay(p, d) || { rank: 0 }).rank >= 2)) || days[0] || '';
+  }
+
+  /* ---------- 時間割（週・日） ---------- */
+  const PLAN_COLORS = ['#e89a3c', '#4a90d9', '#2bb673', '#d9779b', '#8e6bd1', '#d4a800', '#3bb3b3', '#e0564f'];
+  /** 同じ名前のプランは同じ色に */
+  const planColor = (name) => { let h = 0; for (const c of String(name || '')) h = (h * 31 + c.codePointAt(0)) >>> 0; return PLAN_COLORS[h % PLAN_COLORS.length]; };
+
+  /** その日に予約できるもの（日時指定の回・宿泊・時間枠）を時刻順に */
+  function dayItems(plans, ds) {
+    const items = [];
+    plans.forEach((p) => {
+      const color = planColor(p.name);
+      if (!isRange(p)) {
+        if (p.date !== ds) return;
+        const a = availOf(p);
+        items.push({ p, color, start: p.startTime || '', end: p.endDate && p.endDate !== p.date ? `${fmtDate(p.endDate)} ${p.endTime || ''}` : (p.endTime || ''),
+          a, left: p.remaining ?? (p.maxTotal ? p.totalLeft : null), t: '' });
+      } else if (p.bookingType === 'stay') {
+        const a = availOnDay(p, ds); if (!a) return;
+        const left = leftOf(p, ds);
+        items.push({ p, color, start: p.startTime || '', end: '', sub: '宿泊', a, left: left === Infinity ? null : left, t: '' });
+      } else {
+        if (!offered(p, ds)) return;
+        const L = slotLen(p);
+        slotsOn(p, ds).forEach((x) => {
+          const stop = p.status === 'closed' || p.autoStop;
+          const a = stop ? { ...(p.autoStop?.code === 'full' ? RANKS[1] : RANKS[0]), full: true } : x.past ? { ...RANKS[0], full: true } : { ...RANKS[rankByLeft(x.left, p.capacity)], full: x.left <= 0 };
+          items.push({ p, color, start: x.t, end: fromMin(toMin(x.t) + L), a, left: x.past || x.left === Infinity ? null : x.left, t: x.t });
+        });
+      }
+    });
+    return items.sort((a, b) => (a.start || '00:00').localeCompare(b.start || '00:00') || a.p.name.localeCompare(b.p.name));
+  }
+
+  /** 週（7日）・日（1日）の時間割 */
+  function renderTimetable(el, plans, { start, days, owner, canPrev, canNext, onNav, onPick }) {
+    const list = Array.from({ length: days }, (_, i) => addDays(start, i));
+    const jp = (ds) => { const x = new Date(ds + 'T00:00:00'); return `${x.getFullYear()}年${x.getMonth() + 1}月${x.getDate()}日`; };
+    const card = (it, ds) => {
+      const dis = it.a.full;
+      const time = it.start ? `${it.start}${it.end ? '-<br>' + esc(it.end) : ''}` : (it.sub ? '' : '時間自由');
+      return `<button type="button" class="tt-card ${it.a.cls} ${dis ? 'dis' : ''}" style="--pc:${it.color}" ${dis ? 'disabled' : ''}
+        data-plan="${it.p.planId}" data-day="${ds}" data-t="${it.t}" title="${esc(it.p.name)}：${esc(it.a.label || '')}">
+        ${time ? `<span class="tt-time">${time}</span>` : ''}
+        ${it.sub ? `<span class="tt-sub">🛏️ ${it.sub}${it.start ? ' IN' + it.start : ''}</span>` : ''}
+        <span class="tt-name">${esc(it.p.name)}</span>
+        <span class="tt-mk">${it.a.mark}</span>
+        ${it.left !== null && it.left !== undefined ? `<span class="tt-left">${it.left}</span>` : ''}
+        ${owner && it.p.bookingType !== 'slot' && it.p.reserved ? `<span class="tt-res">予約${it.p.reserved}</span>` : ''}
+      </button>`;
+    };
+    const cols = list.map((ds) => {
+      const x = new Date(ds + 'T00:00:00'), w = x.getDay();
+      const items = dayItems(plans, ds);
+      return `<div class="tt-col ${ds === todayStr() ? 'today' : ''}">
+        <div class="tt-head ${w === 0 ? 'sun' : w === 6 ? 'sat' : ''}"><b>${x.getMonth() + 1}/${x.getDate()}</b><small>${wd[w]}</small></div>
+        <div class="tt-body">${items.map((it) => card(it, ds)).join('') || (days === 1 ? '<p class="muted small center">この日の予約枠はありません</p>' : '')}</div>
+      </div>`;
+    }).join('');
+    el.innerHTML = `<div class="tt ${days === 1 ? 'one' : ''}">
+      <div class="tt-nav">
+        <button type="button" class="tt-arrow" data-nav="-1" ${canPrev ? '' : 'disabled'} aria-label="前へ">←</button>
+        <b>${days === 1 ? `${jp(start)}（${wd[new Date(start + 'T00:00:00').getDay()]}）` : `${jp(start)} 〜 ${jp(list[list.length - 1])}`}</b>
+        <button type="button" class="tt-arrow" data-nav="1" ${canNext ? '' : 'disabled'} aria-label="次へ">→</button>
+      </div>
+      <div class="tt-grid" style="--days:${days}">${cols}</div>
+      <div class="cal-legend">${LEGEND}<span class="muted">数字＝残り</span><span class="muted">カードをタップして予約</span></div>
+    </div>`;
+    el.querySelector('.tt').onclick = (e) => {
+      const n = e.target.closest('[data-nav]'); if (n && !n.disabled) { onNav(Number(n.dataset.nav)); return; }
+      const c = e.target.closest('.tt-card'); if (c && !c.disabled) onPick(c.dataset.plan, c.dataset.day, c.dataset.t);
+    };
   }
 
   /** 汎用の月カレンダー */
@@ -2078,11 +2177,11 @@
     } catch (err) { toast(err.message, 'error'); }
   }
 
-  function openBooking(planId, day = '') {
+  function openBooking(planId, day = '', t = '') {
     const d = state.publicData;
     const p = d.plans.find((x) => x.planId === planId);
     if (p.bookingType === 'stay') return openStayBooking(p, day);
-    if (p.bookingType === 'slot') return openSlotBooking(p, day);
+    if (p.bookingType === 'slot') return openSlotBooking(p, day, t);
     const max = Math.max(1, Math.min(p.remaining ?? 20, p.maxTotal ? (p.totalLeft ?? 20) : 20));
     openModal(`
       <h2>予約内容の入力</h2>
@@ -2158,12 +2257,13 @@
   }
 
   /** 時間枠予約：日付 → 開始時刻 → 利用時間 */
-  function openSlotBooking(p, day) {
+  function openSlotBooking(p, day, t0 = '') {
     const d = state.publicData;
     const L = slotLen(p);
     const sel = { day: offered(p, day) ? day : '', start: '', units: Math.max(1, p.minUnits || 1), month: '' };
     const cnt = () => Number($('#bookCount')?.value || 1);
     if (!sel.day) sel.day = planDays(p).find((x) => (availOnDay(p, x) || { rank: 0 }).rank >= 2) || '';
+    if (t0 && sel.day === day) sel.start = t0; // 時間割から選んだ枠をそのまま選択
     /** 開始時刻から連続して取れる最大枠数 */
     const maxRun = (start) => {
       const sl = slotsOn(p, sel.day);

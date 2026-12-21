@@ -534,3 +534,45 @@ details.auto-stop[open] > summary b::after { content: ' ▲'; }
 .editing-tag { background: #f0b44c; color: #fff; font-size: .75rem; font-weight: 700; border-radius: 99px; padding: 2px 10px; }
 .owner-edit { margin: 8px 14px 0; align-self: flex-start; }
 .plan-row .info .plan-sum b { display: inline; }
+
+/* ===== v1.7.0：週・日の時間割 ===== */
+.view-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #f1f4f2; }
+.seg button { border: 0; background: none; padding: 7px 16px; font: inherit; font-weight: 700; color: #8a9a92; cursor: pointer; }
+.seg.icon button { font-size: 1.1rem; padding: 4px 14px; }
+.seg button.active { background: var(--site, var(--primary)); color: #fff; }
+.tt { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 10px 8px; margin-bottom: 10px; }
+.tt-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 1.05rem; }
+.tt-arrow { width: 34px; height: 34px; border-radius: 50%; border: 2px solid #555; background: #fff; font-weight: 900; cursor: pointer; flex-shrink: 0; }
+.tt-arrow:disabled { opacity: .25; cursor: default; }
+.tt-grid { display: grid; grid-template-columns: repeat(var(--days), minmax(0, 1fr)); border-top: 2px solid #333; }
+.tt-col { border-left: 1px solid #eee; min-width: 0; }
+.tt-col:first-child { border-left: 0; }
+.tt-col.today { background: #fbfdf9; }
+.tt-head { text-align: center; padding: 6px 0; border-bottom: 2px solid #333; display: flex; flex-direction: column; line-height: 1.2; }
+.tt-head small { color: var(--muted); }
+.tt-head.sun b, .tt-head.sun small { color: #d9443a; } .tt-head.sat b, .tt-head.sat small { color: #3a6fd9; }
+.tt-body { display: flex; flex-direction: column; gap: 6px; padding: 6px 3px 10px; min-height: 120px; }
+.tt-card { display: flex; flex-direction: column; align-items: stretch; gap: 3px; text-align: left; border: 1px solid #ddd; border-top: 4px solid var(--pc); border-radius: 4px; background: #fff; padding: 5px 4px 6px; font: inherit; font-size: .74rem; line-height: 1.35; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.08); word-break: break-all; }
+.tt-card:hover:not(:disabled) { box-shadow: 0 2px 8px rgba(0,0,0,.18); transform: translateY(-1px); }
+.tt-card.dis { background: #f3f3f3; opacity: .6; cursor: default; }
+.tt-time { font-weight: 700; font-size: .72rem; }
+.tt-sub { font-size: .7rem; color: var(--muted); }
+.tt-name { color: #444; }
+.tt-mk { text-align: center; font-size: 1.15rem; font-weight: 900; margin-top: 2px; }
+.tt-card.ok .tt-mk { color: var(--primary-dark); } .tt-card.few .tt-mk { color: var(--warn); } .tt-card.full .tt-mk { color: var(--danger); } .tt-card.stop .tt-mk { color: var(--muted); }
+.tt-left { text-align: center; font-size: .72rem; color: #555; }
+.tt-res { text-align: center; font-size: .66rem; color: var(--primary-dark); }
+/* 日表示：横長カード */
+.tt.one .tt-body { padding: 8px; }
+.tt.one .tt-card { display: grid; grid-template-columns: 110px 1fr 40px 50px; align-items: center; font-size: .9rem; gap: 8px; border-top-width: 1px; border-left: 6px solid var(--pc); padding: 10px; }
+.tt.one .tt-time br { display: none; }
+.tt.one .tt-time { font-size: .88rem; }
+.tt.one .tt-mk, .tt.one .tt-left { margin: 0; }
+@media (max-width: 520px) {
+  .tt { padding: 8px 2px; }
+  .tt-nav { font-size: .9rem; }
+  .tt-card { font-size: .66rem; padding: 4px 2px 5px; }
+  .tt-time { font-size: .64rem; }
+  .tt.one .tt-card { grid-template-columns: 90px 1fr 30px 36px; font-size: .82rem; }
+}

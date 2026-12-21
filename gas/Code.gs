@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.10.1';
+const APP_VERSION = '1.10.2';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -287,22 +287,40 @@ function auth_(req) {
 }
 
 /**
- * メール送信
- * 発信元は スクリプトプロパティ MAIL_FROM（未設定なら DEFAULT_MAIL_FROM）。
- *  - GASを実行しているアカウントがそのアドレスなら、そのまま送信
- *  - 別のアカウントで実行している場合は、Gmailの「他のアドレスからメールを送信（エイリアス）」に登録済みなら from に指定して送信
- *  - どちらでもなければ、返信先（Reply-To）をそのアドレスにして送信
+ * メール送信（v1.10.2）
+ * 送信元は my60smyrules@gmail.com（スクリプトプロパティ MAIL_FROM で変更可）。差出人の名前は出さず、アドレスだけを表示します。
+ * GASは「公開しているアカウント」からしか送れないため、次の順で送ります。
+ *  ① 送信リレー：MAIL_RELAY_URL / MAIL_RELAY_KEY が設定されていれば、my60smyrules@gmail.com で公開した
+ *     送信専用GAS（gas-relay/MailRelay.gs）に送信を依頼 → 送信元は my60smyrules@gmail.com
+ *  ② このGASを my60smyrules@gmail.com で公開している場合 → そのまま送信
+ *  ③ 公開アカウントのGmailに my60smyrules@gmail.com を「他のアドレスからメールを送信」で登録済み → from を指定して送信
+ *  ④ どれでもない場合 → 公開アカウントから送信（返信先だけ運営者・MAIL_FROM）
  */
 const DEFAULT_MAIL_FROM = 'my60smyrules@gmail.com';
 function mailFrom_() { return String(PROPS.getProperty('MAIL_FROM') || DEFAULT_MAIL_FROM).trim().toLowerCase(); }
 
 function sendMail_(to, subject, body, fromName, replyTo) {
+  const from = mailFrom_();
+  const name = from; // 個人名などを出さず、送信元アドレスだけを差出人名にする
+  const reply = replyTo || from; // 予約者向けは運営者の連絡先メールを返信先にする
   try {
-    const from = mailFrom_();
-    const name = fromName || APP_NAME;
-    const reply = replyTo || from; // 予約者向けは運営者の連絡先メールを返信先にする
+    // ① 送信リレー
+    const relayUrl = PROPS.getProperty('MAIL_RELAY_URL'), relayKey = PROPS.getProperty('MAIL_RELAY_KEY');
+    if (relayUrl && relayKey) {
+      try {
+        const res = UrlFetchApp.fetch(relayUrl, {
+          method: 'post', contentType: 'text/plain', muteHttpExceptions: true, followRedirects: true,
+          payload: JSON.stringify({ key: relayKey, to: to, subject: subject, body: body, name: name, replyTo: reply })
+        });
+        const j = JSON.parse(res.getContentText() || '{}');
+        if (j.ok) return true;
+        console.warn('relay error: ' + (j.error || res.getResponseCode()));
+      } catch (e) { console.warn('relay error: ' + e); }
+      // リレーに失敗したときは下の方法で送る
+    }
     let me = '';
     try { me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase(); } catch (e) { me = ''; }
+    // ③ エイリアス
     if (from && me && from !== me) {
       let aliases = [];
       try { aliases = GmailApp.getAliases().map(function (a) { return String(a).toLowerCase(); }); } catch (e) { aliases = []; }
@@ -311,12 +329,32 @@ function sendMail_(to, subject, body, fromName, replyTo) {
         return true;
       }
     }
+    // ②④
     MailApp.sendEmail({ to: to, subject: subject, body: body, name: name, replyTo: reply || undefined });
     return true;
   } catch (e) {
     console.warn('mail error: ' + e);
     return false;
   }
+}
+
+/** 管理者向け：送信リレー用の合言葉を作って MAIL_RELAY_KEY に保存し、ログに表示（エディタから1回実行） */
+function makeRelayKey() {
+  const key = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  PROPS.setProperty('MAIL_RELAY_KEY', key);
+  Logger.log('MAIL_RELAY_KEY を保存しました。送信リレー側の RELAY_KEY にも同じ値を設定してください：\n' + key);
+}
+
+/** 管理者向け：送信方法の確認とテスト送信（エディタから実行） */
+function testMail() {
+  let me = '';
+  try { me = Session.getEffectiveUser().getEmail(); } catch (e) {
+    Logger.log('※ appsscript.json に userinfo.email の権限がないため、公開アカウントを確認できません（送信テストは続けます）');
+  }
+  const to = me || mailFrom_(); // 自分あて（取得できなければ送信元アドレスあて）
+  const relay = !!(PROPS.getProperty('MAIL_RELAY_URL') && PROPS.getProperty('MAIL_RELAY_KEY'));
+  Logger.log('送信元(MAIL_FROM)=' + mailFrom_() + ' / このGASの公開アカウント=' + (me || '（不明）') + ' / 送信リレー=' + (relay ? '設定あり' : 'なし') + ' / テスト送信先=' + to);
+  Logger.log(sendMail_(to, '【テスト】マイ予約サイトの送信テスト', 'このメールの差出人が ' + mailFrom_() + ' になっていれば設定完了です。', '', '') ? '送信しました（受信トレイの差出人を確認してください）' : '送信に失敗しました');
 }
 
 function getAppInfo() {
@@ -1281,7 +1319,7 @@ function previewMail(req) {
   const p = rows_('Plans').filter(function (x) { return x.planId === r.planId; })[0] || {};
   const kind = MAIL_KINDS.indexOf(req.status) >= 0 ? req.status : 'confirmed';
   const m = renderMail_(s, p, r, kind, { message: req.message, meetingUrl: req.meetingUrl, meetingInfo: req.meetingInfo });
-  return { to: r.email, from: senderName_(s) + ' <' + mailFrom_() + '>', replyTo: replyTo_(s), subject: m.subject, body: m.body };
+  return { to: r.email, from: mailFrom_(), replyTo: replyTo_(s), subject: m.subject, body: m.body };
 }
 
 /* =========================================================

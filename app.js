@@ -2009,7 +2009,7 @@
       keepMailKind();
       const m = sampleMail({ subject: $('#mailSubject').value, body: $('#mailBody').value }, state.mailKind);
       openModal(`<h2>👀 メールのプレビュー</h2><p class="muted small">見本の値で表示しています。</p>
-        <div class="mail-preview"><div class="mp-head"><span class="muted small">差出人：</span>${esc(state.site.brandName || state.site.title || '')}（送信専用）　<span class="muted small">返信先：</span>${esc(state.mailReplyTo || '（運営者紹介にメールを登録すると設定されます）')}<br><span class="muted small">件名：</span><b>${esc(m.subject)}</b></div><pre>${esc(m.body)}</pre></div>`);
+        <div class="mail-preview"><div class="mp-head"><span class="muted small">差出人：</span>my60smyrules@gmail.com（送信専用）　<span class="muted small">返信先：</span>${esc(state.mailReplyTo || '（運営者紹介にメールを登録すると設定されます）')}<br><span class="muted small">件名：</span><b>${esc(m.subject)}</b></div><pre>${esc(m.body)}</pre></div>`);
     };
     $('#mailAiBtn').onclick = async () => {
       if (!(await ensureSaved())) return;

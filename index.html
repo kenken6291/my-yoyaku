@@ -173,20 +173,43 @@
           </label>
         </div>
         <div class="field">
-          <span class="field-label">トップ画像</span>
-          <div class="image-pick">
-            <img id="siteHeaderPreview" class="thumb wide hidden" alt="">
-            <div class="row-gap">
-              <button type="button" class="btn ghost small" id="siteHeaderPick">🖼️ 選ぶ・差し替え</button>
-              <button type="button" class="link-btn" id="siteHeaderClear">外す</button>
+          <span class="field-label">トップ画像 <span class="muted small">（PC用とスマホ用を別々に設定できます）</span></span>
+          <div class="hero-slots">
+            <div class="hero-slot">
+              <b>🖥️ PC・タブレット用</b><small class="muted">横長（16:9 など）がおすすめ</small>
+              <div class="hs-frame pc" id="siteHeaderPreview"><span>画像なし</span></div>
+              <div class="row-gap">
+                <button type="button" class="btn ghost small" id="siteHeaderPick">🖼️ 選ぶ・差し替え</button>
+                <button type="button" class="link-btn" id="siteHeaderClear">外す</button>
+              </div>
+              <input type="hidden" id="siteHeaderUrl">
+              <div class="focus-row" id="focusRow">表示位置：
+                <label><input type="radio" name="headerFocus" value="top"> 上</label>
+                <label><input type="radio" name="headerFocus" value="center" checked> 中央</label>
+                <label><input type="radio" name="headerFocus" value="bottom"> 下</label>
+              </div>
             </div>
-            <input type="hidden" id="siteHeaderUrl">
+            <div class="hero-slot">
+              <b>📱 スマホ用</b><small class="muted">縦長・正方形（4:5 など）がおすすめ。空欄ならPC用を使います</small>
+              <div class="hs-frame sp" id="siteHeaderMPreview"><span>PC用と同じ</span></div>
+              <div class="row-gap">
+                <button type="button" class="btn ghost small" id="siteHeaderMPick">🖼️ 選ぶ・差し替え</button>
+                <button type="button" class="link-btn" id="siteHeaderMClear">外す（PC用と同じにする）</button>
+              </div>
+              <input type="hidden" id="siteHeaderMUrl">
+              <div class="focus-row" id="focusRowM">表示位置：
+                <label><input type="radio" name="headerFocusM" value="top"> 上</label>
+                <label><input type="radio" name="headerFocusM" value="center" checked> 中央</label>
+                <label><input type="radio" name="headerFocusM" value="bottom"> 下</label>
+              </div>
+            </div>
           </div>
-          <div class="focus-row" id="focusRow">表示位置：
-            <label><input type="radio" name="headerFocus" value="top"> 上</label>
-            <label><input type="radio" name="headerFocus" value="center" checked> 中央</label>
-            <label><input type="radio" name="headerFocus" value="bottom"> 下</label>
+          <span class="field-label mt">サイト名・キャッチコピーの表示</span>
+          <div class="am-options" id="heroLayoutRow">
+            <label class="am-opt"><input type="radio" name="heroLayout" value="overlay" checked><div><b>🖼️ 画像の上に重ねる</b><small>風景・店内など文字のない写真に</small></div></label>
+            <label class="am-opt"><input type="radio" name="heroLayout" value="below"><div><b>⬇️ 画像の下に表示</b><small>画像全体を見せます。チラシ・バナーなど文字入りの画像に</small></div></label>
           </div>
+          <button type="button" class="btn ghost small mt" id="heroDevicePreview">👀 PC・スマホでの見え方を確認</button>
         </div>
         <div class="field">
           <span class="field-label">フォトギャラリー <span class="muted small">（最大12枚・公開ページの「写真」に表示）</span></span>

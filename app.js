@@ -134,6 +134,7 @@
   let modalOnClose = null; // モーダルを閉じたときに1回だけ呼ぶ
   function openModal(html) {
     modalOnClose = null;
+    $('#modal').classList.remove('wide');
     $('#modalBody').innerHTML = html;
     $('#modal').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
@@ -437,8 +438,11 @@
     $('#siteColor').value = s.themeColor || '#22a06b';
     $('#siteAccept').value = s.acceptMode || 'instant';
     $('#siteHeaderUrl').value = s.headerImageUrl || '';
-    setThumb($('#siteHeaderPreview'), s.headerImageUrl);
+    $('#siteHeaderMUrl').value = s.headerImageMobile || '';
     $$('#focusRow input').forEach((r) => (r.checked = r.value === (s.headerFocus || 'center')));
+    $$('#focusRowM input').forEach((r) => (r.checked = r.value === (s.headerFocusMobile || 'center')));
+    $$('#heroLayoutRow input').forEach((r) => (r.checked = r.value === (s.heroLayout || 'overlay')));
+    drawHeroPreviews();
     $('#siteCalMode').value = s.calendarMode || 'week';
     $('#siteBrandName').value = s.brandName || '';
     $('#siteBrandMark').value = s.brandMark || '';
@@ -501,6 +505,9 @@
       mapQuery: $('#siteMapQuery').value.trim(),
       earthVideoUrl: $('#siteEarth').value.trim(),
       headerFocus: ($$('#focusRow input').find((r) => r.checked) || {}).value || 'center',
+      headerImageMobile: $('#siteHeaderMUrl').value,
+      headerFocusMobile: ($$('#focusRowM input').find((r) => r.checked) || {}).value || 'center',
+      heroLayout: ($$('#heroLayoutRow input').find((r) => r.checked) || {}).value || 'overlay',
       gallery: state.site?.gallery || [],
       calendarMode: $('#siteCalMode').value,
       brandName: $('#siteBrandName').value.trim(), brandMark: $('#siteBrandMark').value.trim(), brandLogo: $('#siteBrandLogo').value,
@@ -551,12 +558,24 @@
 
     // トップ画像
     $('#siteHeaderPick').onclick = async () => {
-      const r = await pickImage({ title: 'トップ画像を選ぶ', current: $('#siteHeaderUrl').value });
+      const r = await pickImage({ title: '🖥️ PC用のトップ画像を選ぶ', current: $('#siteHeaderUrl').value });
       if (r === null) return;
-      await applySiteImage({ target: 'header', url: r ? r.url : '' }, r ? r.dataUrl : '');
+      await applySiteImage({ target: 'header', device: 'pc', url: r ? r.url : '' }, r ? r.dataUrl : '');
     };
-    $('#siteHeaderClear').onclick = () => applySiteImage({ target: 'header', url: '' }, '');
-    $('#focusRow').addEventListener('change', (e) => applySiteImage({ target: 'header', focus: e.target.value }));
+    $('#siteHeaderClear').onclick = () => applySiteImage({ target: 'header', device: 'pc', url: '' }, '');
+    $('#siteHeaderMPick').onclick = async () => {
+      const r = await pickImage({ title: '📱 スマホ用のトップ画像を選ぶ', current: $('#siteHeaderMUrl').value });
+      if (r === null) return;
+      await applySiteImage({ target: 'header', device: 'mobile', url: r ? r.url : '' }, r ? r.dataUrl : '');
+    };
+    $('#siteHeaderMClear').onclick = () => applySiteImage({ target: 'header', device: 'mobile', url: '' }, '');
+    $('#focusRow').addEventListener('change', (e) => applySiteImage({ target: 'header', device: 'pc', focus: e.target.value }));
+    $('#focusRowM').addEventListener('change', (e) => applySiteImage({ target: 'header', device: 'mobile', focus: e.target.value }));
+    $('#heroLayoutRow').addEventListener('change', (e) => applySiteImage({ target: 'header', layout: e.target.value }));
+    $('#heroDevicePreview').onclick = () => {
+      if (!state.site?.siteId) { toast('「💾 保存」でサイトを作成すると確認できます'); return; }
+      openDevicePreview(state.site.siteId);
+    };
     $('#siteAccept').addEventListener('change', () => refreshPlanUI());
     $('#siteCalMode').onchange = () => { if (state.site?.siteId) toast('「💾 保存」を押すと公開ページに反映されます'); };
     $('#siteBrandLogoBtn').onclick = async () => {
@@ -1581,6 +1600,8 @@
         $('#pubLogin').onclick = () => { sessionStorage.setItem(LS.returnSite, siteId); history.pushState(null, '', './'); showAuth(); };
         return;
       }
+      // 「PC・スマホでの見え方」確認用（?pv=1）は、お客様と同じ表示にする
+      if (new URLSearchParams(location.search).get('pv')) { d.isOwner = false; document.body.classList.add('pv'); }
       state.publicData = d;
       renderPublic(d);
     } catch (e) {
@@ -1607,13 +1628,7 @@
     const box = $('#publicSite');
     box.innerHTML = `
       ${d.isOwner ? `<div class="owner-bar"><span>👀 運営者プレビュー（公開範囲：${VIS_LABEL[s.visibility]}）　画像の上の🖼️ボタンで写真を差し替えできます</span><button class="btn ghost small" id="backEdit">編集に戻る</button></div>` : ''}
-      <div class="pub-hero focus-${esc(s.headerFocus || 'center')}" style="${s.headerImageUrl ? `background-image:url('${esc(s.headerImageUrl)}')` : ''}">
-        ${d.isOwner ? `<div class="img-tools">
-          <button class="btn small img-btn" id="heroPick">🖼️ トップ画像を変更</button>
-          ${s.headerImageUrl ? `<span class="focus-chips">${[['top', '上'], ['center', '中'], ['bottom', '下']].map(([v, l]) => `<button class="${(s.headerFocus || 'center') === v ? 'on' : ''}" data-focus="${v}" title="表示位置：${l}">${l}</button>`).join('')}</span>` : ''}
-        </div>` : ''}
-        <div class="in"><p class="small">${esc(t.label)}</p><h1>${esc(s.title)}</h1>${s.catchCopy ? `<p>${esc(s.catchCopy)}</p>` : ''}</div>
-      </div>
+      ${heroHtml(s, t, d.isOwner)}
       <div class="pub-toolbar">
         ${s.narrationFileId ? `<button class="btn ghost small" id="pubNarration">🔊 紹介を聞く</button>` : ''}
         <button class="btn line small" id="pubLine">LINEで送る</button>
@@ -1670,12 +1685,16 @@
     $$('.pub-gallery [data-g]').forEach((b) => (b.onclick = () => openLightbox(gallery, Number(b.dataset.g), d.isOwner)));
     // 運営者：画像の差し替え
     if (d.isOwner) {
-      $('#heroPick').onclick = async () => {
-        const r = await pickImage({ title: 'トップ画像を選ぶ', current: s.headerImageUrl });
+      $$('[data-hero-pick]').forEach((b) => (b.onclick = async () => {
+        const dev = b.dataset.heroPick;
+        const cur = dev === 'mobile' ? s.headerImageMobile : s.headerImageUrl;
+        const r = await pickImage({ title: dev === 'mobile' ? '📱 スマホ用のトップ画像' : '🖥️ PC用のトップ画像', current: cur });
         if (r === null) return;
-        await ownerSetImage({ target: 'header', url: r ? r.url : '' });
-      };
-      $$('.focus-chips [data-focus]').forEach((b) => (b.onclick = () => ownerSetImage({ target: 'header', focus: b.dataset.focus }, true)));
+        await ownerSetImage({ target: 'header', device: dev, url: r ? r.url : '' });
+      }));
+      $$('.focus-chips [data-focus]').forEach((b) => (b.onclick = () => ownerSetImage({ target: 'header', device: isPhone() ? 'mobile' : 'pc', focus: b.dataset.focus }, true)));
+      $$('[data-hero-layout]').forEach((b) => (b.onclick = () => ownerSetImage({ target: 'header', layout: b.dataset.heroLayout }, true)));
+      $('#heroDevPv')?.addEventListener('click', () => openDevicePreview(s.siteId));
       $('#galAddPub')?.addEventListener('click', async () => {
         const r = await pickImage({ title: 'ギャラリーに写真を追加', allowRemove: false });
         if (!r) return;
@@ -1692,6 +1711,35 @@
     switchTab('plans');
     const p = state.plans.find((x) => x.planId === planId);
     if (p) setTimeout(() => fillPlanForm(p), 50);
+  }
+
+  const isPhone = () => window.matchMedia('(max-width: 640px)').matches;
+  /** トップ画像（PC用・スマホ用を画面幅で切り替え） */
+  function heroHtml(s, t, owner) {
+    const pc = s.headerImageUrl || '', sp = s.headerImageMobile || pc;
+    const below = s.heroLayout === 'below' && (pc || sp);
+    const fpc = s.headerFocus || 'center', fsp = s.headerFocusMobile || 'center';
+    const curFocus = isPhone() ? fsp : fpc;
+    const tools = owner && !new URLSearchParams(location.search).get('pv') ? `<div class="img-tools">
+        <button class="btn small img-btn" data-hero-pick="pc">🖥️ PC用画像</button>
+        <button class="btn small img-btn" data-hero-pick="mobile">📱 スマホ用画像</button>
+        ${!below && (pc || sp) ? `<span class="focus-chips" title="今の画面（${isPhone() ? 'スマホ' : 'PC'}）での表示位置">${[['top', '上'], ['center', '中'], ['bottom', '下']].map(([v, l]) => `<button class="${curFocus === v ? 'on' : ''}" data-focus="${v}">${l}</button>`).join('')}</span>` : ''}
+        ${pc || sp ? `<span class="focus-chips"><button class="${below ? '' : 'on'}" data-hero-layout="overlay" title="文字を画像に重ねる">重ねる</button><button class="${below ? 'on' : ''}" data-hero-layout="below" title="画像全体を見せて文字は下に">文字は下</button></span>` : ''}
+        <button class="btn small img-btn" id="heroDevPv">👀 PC・スマホ確認</button>
+      </div>` : '';
+    const titleBlock = `<p class="small">${esc(t.label)}</p><h1>${esc(s.title)}</h1>${s.catchCopy ? `<p>${esc(s.catchCopy)}</p>` : ''}`;
+    if (below) {
+      return `<div class="pub-hero-img">
+          ${tools}
+          <picture>${s.headerImageMobile ? `<source media="(max-width: 640px)" srcset="${esc(sp)}">` : ''}<img src="${esc(pc || sp)}" alt="${esc(s.title)}"></picture>
+        </div>
+        <div class="pub-hero-title">${titleBlock}</div>`;
+    }
+    const css = (u) => (u ? `url('${esc(u).replace(/'/g, '%27')}')` : 'none');
+    return `<div class="pub-hero ${pc || sp ? 'has-img' : ''} fpc-${esc(fpc)} fsp-${esc(fsp)}" style="--img-pc:${css(pc)};--img-sp:${css(sp)}">
+        ${tools}
+        <div class="in">${titleBlock}</div>
+      </div>`;
   }
 
   /** 運営者プレビューから画像を差し替えて再表示 */
@@ -2241,17 +2289,66 @@
     });
   }
 
+  /** 編集画面：PC用・スマホ用トップ画像の見え方 */
+  function drawHeroPreviews() {
+    const s = state.site || {};
+    const below = ($$('#heroLayoutRow input').find((r) => r.checked) || {}).value === 'below';
+    const loc = state.heroLocal || {};
+    const pc = loc.pc || $('#siteHeaderUrl').value, sp = loc.sp || $('#siteHeaderMUrl').value;
+    const fpc = ($$('#focusRow input').find((r) => r.checked) || {}).value || 'center';
+    const fsp = ($$('#focusRowM input').find((r) => r.checked) || {}).value || 'center';
+    const draw = (el, url, focus, fallback) => {
+      const u = url || fallback;
+      el.classList.toggle('contain', below);
+      el.style.backgroundImage = u ? `url('${u.replace(/'/g, '%27')}')` : '';
+      el.style.backgroundPosition = `center ${focus}`;
+      el.querySelector('span').textContent = u ? (url ? '' : 'PC用と同じ画像') : (fallback === undefined ? '画像なし' : '画像なし');
+      el.classList.toggle('has', !!u);
+    };
+    draw($('#siteHeaderPreview'), pc, fpc);
+    draw($('#siteHeaderMPreview'), sp, fsp, pc);
+    $('#focusRowM').classList.toggle('hidden', below);
+    $('#focusRow').classList.toggle('hidden', below);
+    void s;
+  }
+
+  /** 公開ページをPC・スマホの大きさで確認 */
+  function openDevicePreview(siteId) {
+    const url = `${location.origin}${location.pathname}?site=${encodeURIComponent(siteId)}&pv=1`;
+    openModal(`<h2>👀 PC・スマホでの見え方</h2>
+      <div class="chips" id="dpTabs"><button type="button" class="chip active" data-dp="sp">📱 スマホ</button><button type="button" class="chip" data-dp="pc">🖥️ PC</button></div>
+      <div class="dp-stage" id="dpStage"></div>
+      <p class="muted small">実際の公開ページを、それぞれの画面幅で表示しています（中を操作することもできます）。</p>`);
+    $('#modal').classList.add('wide');
+    const show = (k) => {
+      $$('#dpTabs [data-dp]').forEach((c) => c.classList.toggle('active', c.dataset.dp === k));
+      const w = k === 'sp' ? 390 : 1280, h = k === 'sp' ? 760 : 800;
+      const box = $('#dpStage');
+      const scale = Math.min(1, (box.clientWidth || 600) / w, (window.innerHeight * 0.62) / h);
+      box.innerHTML = `<div class="dp-frame ${k}" style="width:${w * scale}px;height:${h * scale}px"><iframe src="${esc(url)}" style="width:${w}px;height:${h}px;transform:scale(${scale})" title="${k === 'sp' ? 'スマホ' : 'PC'}表示"></iframe></div>`;
+    };
+    $('#dpTabs').onclick = (e) => { const b = e.target.closest('[data-dp]'); if (b) show(b.dataset.dp); };
+    show('sp');
+  }
+
   /** 編集画面：トップ画像・表示位置・ギャラリーの変更（保存済みサイトは即時反映） */
   async function applySiteImage(req, dataUrl) {
     if (req.target === 'header') {
-      if (req.url !== undefined) { $('#siteHeaderUrl').value = req.url; setThumb($('#siteHeaderPreview'), dataUrl || req.url); state.site.headerImageUrl = req.url; }
-      if (req.focus) state.site.headerFocus = req.focus;
+      const sp = req.device === 'mobile';
+      if (req.url !== undefined) {
+        $(sp ? '#siteHeaderMUrl' : '#siteHeaderUrl').value = req.url;
+        state.site[sp ? 'headerImageMobile' : 'headerImageUrl'] = req.url;
+        state.heroLocal = { ...(state.heroLocal || {}), [sp ? 'sp' : 'pc']: dataUrl || '' }; // アップロード直後の表示用
+      }
+      if (req.focus) state.site[sp ? 'headerFocusMobile' : 'headerFocus'] = req.focus;
+      if (req.layout) state.site.heroLayout = req.layout;
+      drawHeroPreviews();
     }
     if (req.target === 'gallery') { state.site.gallery = req.gallery; renderGalleryEditor(); }
     if (!state.site?.siteId) { toast('「💾 保存」でサイトを作成すると確定します'); return; }
     try {
       await api('setSiteImage', { siteId: state.site.siteId, ...req }, { silent: true });
-      toast(req.focus ? '表示位置を変更しました' : '画像を更新しました', 'ok');
+      toast(req.layout ? '文字の表示を変更しました' : req.focus ? '表示位置を変更しました' : '画像を更新しました', 'ok');
     } catch (err) { toast(err.message, 'error'); }
   }
 

@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.10.2';
+const APP_VERSION = '1.11.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -18,7 +18,8 @@ const HEADERS = {
     'brandName', 'brandMark', 'brandLogo', 'profileJson'],
   Sites: ['siteId', 'ownerId', 'title', 'industry', 'catchCopy', 'description', 'themeColor', 'headerImageUrl',
     'address', 'mapQuery', 'earthVideoUrl', 'narrationFileId', 'narrationText', 'contact', 'visibility', 'acceptMode',
-    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode', 'brandName', 'brandMark', 'brandLogo', 'showOperator', 'mailJson'],
+    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode', 'brandName', 'brandMark', 'brandLogo', 'showOperator', 'mailJson',
+    'headerImageMobile', 'headerFocusMobile', 'heroLayout'],
   Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
     'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt',
     'bookingType', 'endDate', 'slotsPerHour', 'minUnits', 'maxUnits', 'closedWeekdays',
@@ -480,6 +481,8 @@ function siteOut_(s) {
   o.gallery = cleanGallery_(g);
   delete o.galleryJson;
   o.headerFocus = FOCUS.indexOf(s.headerFocus) >= 0 ? s.headerFocus : 'center';
+  o.headerFocusMobile = FOCUS.indexOf(s.headerFocusMobile) >= 0 ? s.headerFocusMobile : 'center';
+  o.heroLayout = s.heroLayout === 'below' ? 'below' : 'overlay';
   o.calendarMode = CAL_MODES.indexOf(s.calendarMode) >= 0 ? s.calendarMode : 'week';
   o.mails = mailTpl_(s, true);
   delete o.mailJson;
@@ -591,6 +594,9 @@ function saveSite(req) {
     earthVideoUrl: str_(d.earthVideoUrl, 500), contact: str_(d.contact, 300), visibility: vis,
     acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_(),
     headerFocus: FOCUS.indexOf(d.headerFocus) >= 0 ? d.headerFocus : 'center',
+    headerImageMobile: okImageUrl_(d.headerImageMobile),
+    headerFocusMobile: FOCUS.indexOf(d.headerFocusMobile) >= 0 ? d.headerFocusMobile : 'center',
+    heroLayout: d.heroLayout === 'below' ? 'below' : 'overlay',
     galleryJson: JSON.stringify(cleanGallery_(d.gallery)),
     calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'week',
     brandName: str_(d.brandName, 40), brandMark: mark_(d.brandMark), brandLogo: okImageUrl_(d.brandLogo),
@@ -1045,9 +1051,12 @@ function setSiteImage(req) {
   return withLock_(function () {
     const s = ownSite_(req.siteId, u);
     if (req.target === 'header') {
+      // device: pc（初期）/ mobile（スマホ用）。layout: overlay（文字を重ねる）/ below（画像の下に文字）
+      const sp = req.device === 'mobile';
       const data = { updatedAt: now_() };
-      if (req.url !== undefined) data.headerImageUrl = okImageUrl_(req.url);
-      if (FOCUS.indexOf(req.focus) >= 0) data.headerFocus = req.focus;
+      if (req.url !== undefined) data[sp ? 'headerImageMobile' : 'headerImageUrl'] = okImageUrl_(req.url);
+      if (FOCUS.indexOf(req.focus) >= 0) data[sp ? 'headerFocusMobile' : 'headerFocus'] = req.focus;
+      if (req.layout === 'below' || req.layout === 'overlay') data.heroLayout = req.layout;
       update_('Sites', s._row, data);
     } else if (req.target === 'plan') {
       const p = rows_('Plans').filter(function (x) { return x.planId === req.planId && x.siteId === s.siteId; })[0];

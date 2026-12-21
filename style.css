@@ -517,3 +517,20 @@ details.auto-stop[open] > summary b::after { content: ' ▲'; }
   .pf-num { width: 26px; height: 26px; font-size: .85rem; }
 }
 @media (max-width: 900px) { .pf-preview .pub-plan.mini { display: none; } .pf-preview-in { max-height: 38vh; } .pf-sentence { font-size: .82rem; } }
+
+/* ===== v1.6.0：開始日時・終了日時 ===== */
+.when-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; grid-template-areas: "sd ed" "st et"; }
+.pf[data-bt="fixed"] .when-grid { grid-template-areas: "sd st" "ed et"; }
+.wg-sd { grid-area: sd; } .wg-ed { grid-area: ed; } .wg-st { grid-area: st; } .wg-et { grid-area: et; }
+
+/* ===== v1.6.1：編集中の表示 ===== */
+.plan-form.editing { border-color: #f0b44c; box-shadow: 0 0 0 3px #fdeccb; }
+.editing-name { color: #b56d00; }
+#planFormTitle .btn { margin-left: 6px; vertical-align: middle; }
+.plan-row { cursor: pointer; flex-wrap: wrap; }
+.plan-row:hover { border-color: var(--primary); }
+.plan-row.editing { border: 2px solid #f0b44c; background: #fffaf0; }
+.plan-sum { display: block; font-size: .8rem; color: var(--text); background: #f6faf8; border-radius: 8px; padding: 4px 8px; margin-top: 4px; line-height: 1.6; }
+.editing-tag { background: #f0b44c; color: #fff; font-size: .75rem; font-weight: 700; border-radius: 99px; padding: 2px 10px; }
+.owner-edit { margin: 8px 14px 0; align-self: flex-start; }
+.plan-row .info .plan-sum b { display: inline; }

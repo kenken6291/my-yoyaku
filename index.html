@@ -261,10 +261,11 @@
             <div class="pf-num">2</div>
             <div class="pf-body">
               <h4 id="pfWhenTitle">いつ？</h4>
-              <div class="range-row">
-                <label><span id="lDate">日付</span><input type="date" name="date"></label>
-                <span class="range-sep bt-range">〜</span>
-                <label class="bt-range"><span id="lEndDate">終了日</span><input type="date" name="endDate"></label>
+              <div class="when-grid" id="whenGrid">
+                <label class="wg-sd"><span id="lDate">日付</span><input type="date" name="date"></label>
+                <label class="wg-ed"><span id="lEndDate">終了日</span><input type="date" name="endDate"></label>
+                <label class="wg-st"><span id="lStart">開始</span><input type="time" name="startTime" step="300"></label>
+                <label class="wg-et"><span id="lEnd">終了</span><input type="time" name="endTime" step="300"></label>
               </div>
               <div class="quick bt-range" id="quickPeriod">
                 <span class="quick-label">期間をかんたん入力：</span>
@@ -274,10 +275,11 @@
                 <button type="button" class="chip" data-period="3m">3か月</button>
                 <button type="button" class="chip" data-period="ye">年末まで</button>
               </div>
-              <div class="range-row">
-                <label><span id="lStart">開始</span><input type="time" name="startTime" step="300"></label>
-                <span class="range-sep">〜</span>
-                <label><span id="lEnd">終了</span><input type="time" name="endTime" step="300"></label>
+              <div class="quick bt-fixed" id="quickEnd">
+                <span class="quick-label">終了日：</span>
+                <button type="button" class="chip" data-endday="0">開始と同じ日</button>
+                <button type="button" class="chip" data-endday="1">翌日</button>
+                <button type="button" class="chip" data-endday="2">2日後</button>
               </div>
               <div class="quick" id="quickTime"></div>
 

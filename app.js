@@ -20,6 +20,7 @@
     resFilter: 'all',
     publicData: null,
     imageLib: null,   // 写真ライブラリのキャッシュ
+    editingPlanId: '',
     editorCalDate: '', editorCalMonth: '', editorPlanMode: 'list',
     pub: { mode: 'calendar', month: '', date: '' }
   };
@@ -725,8 +726,8 @@
   /* ---------- 予約枠 ---------- */
   /* ---------- 予約枠フォーム（ステップ式・v1.5.0） ---------- */
   const BT_TEXT = {
-    fixed: { when: 'いつ？', date: '日付（空欄＝日付を決めない）', start: '開始時刻', end: '終了時刻', cap: '定員', uCap: '名', price: '料金', uPrice: '円',
-      hint: '日時が決まっている予約枠です。日付を空欄にすると「日付自由」のプランになります。',
+    fixed: { when: 'いつ始まって、いつ終わる？', date: '開始日（空欄＝日付を決めない）', endDate: '終了日（空欄＝開始と同じ日）', start: '開始時刻', end: '終了時刻', cap: '定員', uCap: '名', price: '料金', uPrice: '円',
+      hint: '日時が決まっている予約枠です。泊まりがけのイベントなどは終了日を入れてください。開始日を空欄にすると「日付自由」のプランになります。',
       times: [['10:00', '12:00'], ['13:00', '15:00'], ['18:00', '20:00'], ['', '']] },
     stay: { when: 'いつからいつまで受け付ける？', date: '最初に泊まれる日', endDate: '最後に泊まれる日', start: 'チェックイン', end: 'チェックアウト',
       cap: '1泊あたり何組（何室）まで？', uCap: '組', price: '1泊の料金', uPrice: '円／泊', min: '最短', max: '最長', unit: '泊',
@@ -743,6 +744,7 @@
     const f = $('#planForm');
     const t = BT_TEXT[type] || BT_TEXT.fixed;
     $$('#btOptions input').forEach((r) => (r.checked = r.value === type));
+    f.dataset.bt = type;
     $$('#planForm .bt-range').forEach((el) => el.classList.toggle('hidden', type === 'fixed'));
     $$('#planForm .bt-slot').forEach((el) => el.classList.toggle('hidden', type !== 'slot'));
     $$('#planForm .bt-fixed').forEach((el) => el.classList.toggle('hidden', type !== 'fixed'));
@@ -785,6 +787,7 @@
     // チップの選択状態
     $$('#slotLenChips [data-sph]').forEach((c) => c.classList.toggle('active', Number(c.dataset.sph) === p.slotsPerHour));
     $$('#planForm [data-zero]').forEach((c) => c.classList.toggle('active', !Number(f[c.dataset.zero].value)));
+    $$('#quickEnd [data-endday]').forEach((c) => c.classList.toggle('active', p.date && (c.dataset.endday === '0' ? !p.endDate || p.endDate === p.date : p.endDate === addDays(p.date, Number(c.dataset.endday)))));
     $$('#quickTime [data-time]').forEach((c) => c.classList.toggle('active', c.dataset.time === `${p.startTime}|${p.endTime}`));
     const cw = p.closedWeekdays;
     $$('#planForm [data-wd]').forEach((c) => c.classList.toggle('active', c.dataset.wd === cw));
@@ -839,9 +842,10 @@
       if (!p.date || isNaN(a) || isNaN(b) || b - a < L) return '⏱️ 開始日と受付時間（開始・終了）を入れてください。';
       const n = Math.floor((b - a) / L);
       return `⏱️ <b>${fmtDate(p.date)}${p.endDate && p.endDate !== p.date ? '〜' + fmtDate(p.endDate) + 'の毎日' : 'の1日'}</b>、<b>${p.startTime}〜${p.endTime}</b> を<b>${L}分ごと（1日${n}枠）</b>に区切り、`
-        + `1枠に<b>${p.capacity ? p.capacity + '名' : '何名でも'}</b>まで受け付けます。料金は<b>1枠${yenS(p.price)}</b>${p.maxUnits ? `、最長<b>${p.maxUnits * L}分</b>まで続けて予約できます` : ''}${cw ? `。<b>${cw}曜日</b>は休み` : ''}です。`;
+        + `1枠に<b>${p.capacity ? p.capacity + '名' : '何名でも'}</b>まで受け付けます。料金は<b>1枠${yenS(p.price)}</b>です。`
+        + (p.maxUnits ? `最長<b>${p.maxUnits * L}分</b>まで続けて予約できます。` : '') + (cw ? `<b>${cw}曜日</b>は休みです。` : '');
     }
-    return `📅 ${p.date ? `<b>${fmtDate(p.date)}${p.startTime ? ' ' + fmtTime(p) : ''}</b> の` : '<b>日付自由</b>の'}予約枠です。`
+    return `📅 ${p.date ? `<b>${esc(planWhen(p))}</b> の` : '<b>日付自由</b>の'}予約枠です。`
       + `定員<b>${p.capacity ? p.capacity + '名' : 'なし'}</b>、料金<b>${yenS(p.price)}</b>${p.durationMin ? `、所要<b>${p.durationMin}分</b>` : ''}。`;
   }
 
@@ -858,7 +862,8 @@
       else if (toMin(p.endTime) - toMin(p.startTime) < 60 / p.slotsPerHour) w.push('受付時間が1枠より短くなっています');
     }
     if (p.endDate && p.date && p.endDate < p.date) w.push('終了日が開始日より前になっています');
-    if (p.bookingType === 'fixed' && p.startTime && p.endTime && p.endTime <= p.startTime) w.push('終了時刻が開始時刻より前になっています');
+    if (p.bookingType === 'fixed' && p.endDate && !p.date) w.push('終了日を入れるときは開始日も入れてください');
+    if (p.bookingType === 'fixed' && (!p.endDate || p.endDate === p.date) && p.startTime && p.endTime && p.endTime <= p.startTime) w.push('終了時刻が開始時刻より前になっています（日をまたぐときは終了日を入れてください）');
     if (p.bookingType !== 'fixed' && p.maxUnits && p.maxUnits < p.minUnits) w.push('最長が最短より短くなっています');
     if (p.acceptFrom && p.acceptUntil && p.acceptUntil <= p.acceptFrom) w.push('受付締切が受付開始より前になっています');
     if (p.date && p.bookingType !== 'stay' && (p.endDate || p.date) < todayStr()) w.push('過去の日付になっています');
@@ -877,6 +882,10 @@
       } else if (b.dataset.zero) f[b.dataset.zero].value = 0;
       else if (b.dataset.sph) f.slotsPerHour.value = b.dataset.sph;
       else if (b.dataset.time !== undefined) { const [x, y] = b.dataset.time.split('|'); f.startTime.value = x; f.endTime.value = y; }
+      else if (b.dataset.endday !== undefined) {
+        if (!f.date.value) f.date.value = todayStr();
+        f.endDate.value = b.dataset.endday === '0' ? '' : addDays(f.date.value, Number(b.dataset.endday));
+      }
       else if (b.dataset.wd !== undefined) { const v = b.dataset.wd.split(','); $$('#closedWd input').forEach((c) => (c.checked = v.includes(c.value))); }
       else if (b.dataset.period) {
         if (!f.date.value) f.date.value = todayStr();
@@ -901,36 +910,55 @@
     applyBookingType($('#siteIndustry').value === 'hotel' ? 'stay' : 'fixed');
     setThumb($('#planImgPreview'), '');
     $('#planFormTitle').textContent = '予約枠を追加';
+    $('#autoStopBox').open = false;
+    $('#planForm').classList.remove('editing');
+    if (state.editingPlanId) { state.editingPlanId = ''; renderPlans(); }
     refreshPlanUI();
   }
 
+  /** 値の形式をそろえる（シートの日付型などで崩れていても入力欄に表示できるように） */
+  const asDate = (v) => { const m = /(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(String(v || '')); return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : ''; };
+  const asTime = (v) => { const m = /(?:^|T|\s)(\d{1,2}):(\d{2})/.exec(String(v || '')); return m ? `${m[1].padStart(2, '0')}:${m[2]}` : ''; };
+  const asDT = (v) => { const d = asDate(v), t = /T|\s/.test(String(v || '')) ? asTime(v) : ''; return d && t ? `${d}T${t}` : ''; };
+
   function fillPlanForm(p) {
     const f = $('#planForm');
+    const num = (v, d = '') => (v === '' || v === null || v === undefined || isNaN(Number(v)) || Number(v) === 0 ? d : String(Number(v)));
     f.planId.value = p.planId || '';
     f.name.value = p.name || '';
-    f.date.value = p.date || '';
-    f.startTime.value = p.startTime || '';
-    f.endTime.value = p.endTime || '';
-    f.durationMin.value = p.durationMin || '';
-    f.capacity.value = p.capacity || '';
-    f.price.value = p.price || '';
+    f.date.value = asDate(p.date);
+    f.endDate.value = asDate(p.endDate);
+    f.startTime.value = asTime(p.startTime);
+    f.endTime.value = asTime(p.endTime);
+    f.durationMin.value = num(p.durationMin);
+    f.capacity.value = num(p.capacity);
+    f.price.value = num(p.price);
     f.description.value = p.description || '';
     f.imageUrl.value = p.imageUrl || '';
     f.closed.checked = p.status === 'closed';
-    f.endDate.value = p.endDate || '';
-    f.acceptFrom.value = p.acceptFrom || ''; f.acceptUntil.value = p.acceptUntil || '';
-    f.cutoffHours.value = String(p.cutoffHours || 0); if (f.cutoffHours.value === '') f.cutoffHours.value = '0';
-    f.maxTotal.value = p.maxTotal || '';
-    f.slotsPerHour.value = String(p.slotsPerHour || 1);
-    f.minUnits.value = p.minUnits || 1;
-    f.maxUnits.value = p.maxUnits || 0;
+    f.acceptFrom.value = asDT(p.acceptFrom); f.acceptUntil.value = asDT(p.acceptUntil);
+    const ch = String(Number(p.cutoffHours) || 0);
+    if (![...f.cutoffHours.options].some((o) => o.value === ch)) f.cutoffHours.insertAdjacentHTML('beforeend', `<option value="${ch}">${ch}時間前</option>`);
+    f.cutoffHours.value = ch;
+    f.maxTotal.value = num(p.maxTotal);
+    f.slotsPerHour.value = String(Number(p.slotsPerHour) || 1);
+    f.minUnits.value = Math.max(1, Number(p.minUnits) || 1);
+    f.maxUnits.value = Number(p.maxUnits) || 0;
     const cw = String(p.closedWeekdays || '').split(',');
     $$('#closedWd input').forEach((c) => (c.checked = cw.includes(c.value)));
+    $$('#extraFields input').forEach((el) => (el.value = ''));
     applyBookingType(p.bookingType || 'fixed');
     setThumb($('#planImgPreview'), p.imageUrl);
     Object.entries(p.extra || {}).forEach(([k, v]) => { const el = f['extra_' + k]; if (el) el.value = v; });
+    // 開いておくと分かりやすい：自動受付停止が設定されていれば展開
+    $('#autoStopBox').open = !!(f.acceptFrom.value || f.acceptUntil.value || Number(ch) || Number(f.maxTotal.value));
+    state.editingPlanId = p.planId || '';
+    $('#planFormTitle').innerHTML = p.planId ? `✏️ 予約枠を編集中：<span class="editing-name">${esc(p.name)}</span> <button type="button" class="btn ghost small" id="planNewBtn">＋ 新しく追加に切り替え</button>`
+      : (p.name ? '予約枠を追加（読み取り・複製の内容）' : '予約枠を追加');
+    $('#planNewBtn')?.addEventListener('click', resetPlanForm);
+    $('#planForm').classList.toggle('editing', !!p.planId);
     refreshPlanUI();
-    $('#planFormTitle').textContent = p.planId ? '予約枠を編集' : '予約枠を追加（AI読み取り結果）';
+    renderPlans();
     f.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -957,14 +985,16 @@
     box.innerHTML = head + (list.length ? list.map((p) => {
       const a = availOf(p);
       return `
-      <div class="plan-row">
+      <div class="plan-row ${state.editingPlanId === p.planId ? 'editing' : ''}" data-row="${p.planId}" title="クリックで編集">
         ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="" loading="lazy">` : '<div class="noimg">🖼️</div>'}
         <div class="info">
           <b>${esc(p.name)} ${p.status === 'closed' ? '<span class="closed-tag">手動で受付停止</span>' : p.autoStop ? `<span class="closed-tag auto">⏹️ 自動停止：${esc(p.autoStop.label)}</span>` : ''}</b>
           ${acceptText(p) ? `<span class="muted small">🕘 ${esc(acceptText(p))}</span>` : ''}
           <span class="muted small">${BT_BADGE[p.bookingType] || ''} ${esc(planWhen(p))} ／ ${priceText(p)}</span>
           <span class="avail-line"><span class="avail ${a.cls}">${a.mark} ${a.label}</span>${seatBar(p, true)}</span>
+          <span class="plan-sum">${planSentence(p)}</span>
         </div>
+        ${state.editingPlanId === p.planId ? '<span class="editing-tag">編集中</span>' : ''}
         <button class="btn ghost small" data-pedit="${p.planId}">編集</button>
         <button class="btn ghost small" data-pcopy="${p.planId}">複製</button>
         <button class="link-btn" data-pdel="${p.planId}">削除</button>
@@ -1007,7 +1037,13 @@
     });
 
     $('#planList').onclick = async (e) => {
-      const b = e.target.closest('button'); if (!b) return;
+      const b = e.target.closest('button');
+      if (!b) { // 行のどこをクリックしても編集できる
+        const row = e.target.closest('[data-row]');
+        const rp = row && state.plans.find((x) => x.planId === row.dataset.row);
+        if (rp) fillPlanForm(rp);
+        return;
+      }
       const p = state.plans.find((x) => x.planId === (b.dataset.pedit || b.dataset.pcopy || b.dataset.pdel));
       if (!p) return;
       if (b.dataset.pedit) fillPlanForm(p);
@@ -1611,6 +1647,16 @@
     }
   }
 
+  /** プレビューから予約枠の編集画面へ（今の設定を入れた状態で開く） */
+  async function editPlanFromPreview(planId) {
+    const siteId = state.publicData.site.siteId;
+    history.pushState(null, '', './');
+    await openEditor(siteId);
+    switchTab('plans');
+    const p = state.plans.find((x) => x.planId === planId);
+    if (p) setTimeout(() => fillPlanForm(p), 50);
+  }
+
   /** 運営者プレビューから画像を差し替えて再表示 */
   async function ownerSetImage(req, quiet = false) {
     const d = state.publicData;
@@ -1667,6 +1713,7 @@
       return `<div class="pub-plan">
         ${p.imageUrl ? `<div class="pimg"><img src="${esc(p.imageUrl)}" alt="" loading="lazy">${d.isOwner ? `<button class="btn small img-btn" data-pimg="${p.planId}">🖼️ 変更</button>` : ''}</div>`
           : (d.isOwner ? `<button class="pimg-add" data-pimg="${p.planId}">🖼️ 写真を設定</button>` : '')}
+        ${d.isOwner ? `<button class="btn ghost small owner-edit" data-pedit-pub="${p.planId}">✏️ この予約枠を編集（今の設定を表示）</button>` : ''}
         <div class="b">
           <b>${esc(p.name)}</b>
           ${BT_BADGE[p.bookingType] ? `<span class="bt-badge">${BT_BADGE[p.bookingType]}</span>` : ''}
@@ -1680,6 +1727,8 @@
         </div></div>`;
     }).join('');
     box.onclick = async (e) => {
+      const ed = e.target.closest('[data-pedit-pub]');
+      if (ed) { editPlanFromPreview(ed.dataset.peditPub); return; }
       const im = e.target.closest('[data-pimg]');
       if (im) {
         const p = d.plans.find((x) => x.planId === im.dataset.pimg);
@@ -1726,6 +1775,7 @@
     if (p.bookingType === 'slot') {
       return `${fmtDate(p.date)}${p.endDate && p.endDate !== p.date ? '〜' + fmtDate(p.endDate) : ''} ${p.startTime}〜${p.endTime}・${slotLen(p)}分単位${p.maxUnits ? `（最長${p.maxUnits * slotLen(p)}分）` : ''}${closed}`;
     }
+    if (p.date && p.endDate && p.endDate !== p.date) return `${fmtDate(p.date)} ${p.startTime || ''}〜${fmtDate(p.endDate)} ${p.endTime || ''}`.replace(/\s+〜/, '〜').trim();
     return `${fmtDate(p.date)} ${fmtTime(p)}`.trim();
   }
   function priceText(p) {

@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.6.1';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -168,7 +168,14 @@ function rows_(name) {
     const o = { _row: i + 2 };
     h.forEach(function (k, j) {
       let x = r[j];
-      if (x instanceof Date) x = Utilities.formatDate(x, TZ, k === 'date' ? 'yyyy-MM-dd' : (/Time$/.test(k) ? 'HH:mm' : "yyyy-MM-dd'T'HH:mm:ss"));
+      if (x instanceof Date) {
+        // シートが日付・時刻として保存していても、アプリの形式に戻す
+        const fmt = (k === 'date' || k === 'endDate' || k === 'startDate') ? 'yyyy-MM-dd'
+          : /Time$/.test(k) ? 'HH:mm'
+          : (k === 'acceptFrom' || k === 'acceptUntil') ? "yyyy-MM-dd'T'HH:mm"
+          : "yyyy-MM-dd'T'HH:mm:ss";
+        x = Utilities.formatDate(x, TZ, fmt);
+      }
       o[k] = x;
     });
     return o;
@@ -488,6 +495,7 @@ function fmtJ_(ds) { return ds ? Number(ds.slice(5, 7)) + '/' + Number(ds.slice(
 function whenText_(p, r) {
   if (r && r.startDate && r.startTime) return fmtJ_(r.startDate) + ' ' + r.startTime + '〜' + r.endTime + '（' + r.units + '枠）';
   if (r && r.startDate) return fmtJ_(r.startDate) + ' チェックイン 〜 ' + fmtJ_(r.endDate) + ' チェックアウト（' + r.units + '泊）';
+  if (p.date && p.endDate && p.endDate !== p.date) return fmtJ_(p.date) + (p.startTime ? ' ' + p.startTime : '') + '〜' + fmtJ_(p.endDate) + (p.endTime ? ' ' + p.endTime : '');
   return [p.date ? fmtJ_(p.date) : '', p.startTime ? p.startTime + (p.endTime ? '〜' + p.endTime : '') : ''].filter(String).join(' ');
 }
 
@@ -626,7 +634,12 @@ function planData_(d, siteId) {
 /** 予約の種類ごとの入力チェック（savePlan / createSiteBundle で使用） */
 function checkPlan_(data) {
   if (data.acceptFrom && data.acceptUntil && data.acceptUntil <= data.acceptFrom) throw new Error('受付締切日時は受付開始日時より後にしてください');
-  if (data.bookingType === 'fixed') return data;
+  if (data.bookingType === 'fixed') {
+    if (data.endDate && !data.date) throw new Error('終了日を入れるときは開始日も入れてください');
+    if (data.endDate && data.endDate < data.date) throw new Error('終了日は開始日以降にしてください');
+    if (data.endDate === data.date) data.endDate = '';
+    return data;
+  }
   if (!data.date) throw new Error(data.bookingType === 'stay' ? '受付開始日を入力してください' : '日付（開始日）を入力してください');
   if (data.endDate && data.endDate < data.date) throw new Error('終了日は開始日以降にしてください');
   if (data.bookingType === 'stay') {

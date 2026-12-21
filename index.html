@@ -118,7 +118,10 @@
     <section id="view-dashboard" class="view hidden">
       <div class="page-head">
         <div><h1>マイ予約サイト</h1><p class="muted" id="helloText"></p></div>
-        <button class="btn primary" id="newSiteBtn">＋ 予約サイトを開設</button>
+        <div class="row-gap">
+          <button class="btn ai" id="photoBuildBtn">📸 写真からAIで作成</button>
+          <button class="btn primary" id="newSiteBtn">＋ 予約サイトを開設</button>
+        </div>
       </div>
       <div id="siteList" class="grid"></div>
     </section>
@@ -430,6 +433,7 @@
     <h2>📖 使い方ガイド</h2>
     <ol class="guide-steps">
       <li><b>会員登録</b><p>ニックネームとメールアドレスを入力し、注意事項に同意して登録。メールで届く仮パスワードでログインし、本パスワードを設定します。</p></li>
+      <li><b>写真からAIで丸ごと作成（おすすめ）</b><p>「📸写真からAIで作成」でお店の外観・看板・チラシ・メニュー表などを最大4枚選ぶと、Geminiがサイト名・紹介文・テーマ色・トップ画像・予約枠までまとめて下書きします。確認画面で予約枠を選んで作成（非公開で作成されます）。</p></li>
       <li><b>予約サイトを開設</b><p>「＋予約サイトを開設」→業種テンプレートを選び、サイト名・紹介文・トップ画像を入力して保存。紹介文は🎙️音声入力や✨AIでも作れます。</p></li>
       <li><b>予約枠をつくる</b><p>「予約枠」タブで日時・定員・料金を入力。チラシやメニューの写真を📸撮影すると、AIが自動で入力します（内容は必ず確認してください）。</p></li>
       <li><b>地図・映像・ナレーション</b><p>住所を入れると地図を表示。Google Earth Studioの空撮風動画のURLを貼るとアクセス案内に。ボタン一つで紹介ナレーション音声も作れます。</p></li>

@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -79,6 +79,8 @@ const ROUTES = {
   aiExtract: aiExtract,
   aiNarration: aiNarration,
   aiWrite: aiWrite,
+  aiBuildSite: aiBuildSite,
+  createSiteBundle: createSiteBundle,
   // 管理者
   getAdminSettings: getAdminSettings,
   saveAdminSettings: saveAdminSettings
@@ -513,19 +515,24 @@ function listSharedSites(req) {
 /* =========================================================
  * 予約枠（プラン）
  * ========================================================= */
+/** 予約枠データの検証・整形（savePlan / createSiteBundle 共通） */
+function planData_(d, siteId) {
+  return {
+    siteId: siteId, name: str_(d.name, 100), date: /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? d.date : '',
+    startTime: /^\d{2}:\d{2}$/.test(d.startTime || '') ? d.startTime : '',
+    endTime: /^\d{2}:\d{2}$/.test(d.endTime || '') ? d.endTime : '',
+    durationMin: Math.max(0, Math.round(num_(d.durationMin, 0))), capacity: Math.max(0, Math.round(num_(d.capacity, 0))),
+    price: Math.max(0, Math.round(num_(d.price, 0))), imageUrl: str_(d.imageUrl, 500), description: str_(d.description, 3000),
+    extra: JSON.stringify(d.extra && typeof d.extra === 'object' ? d.extra : {}), status: d.status === 'closed' ? 'closed' : 'open', updatedAt: now_()
+  };
+}
+
 function savePlan(req) {
   const u = auth_(req);
   const d = req.plan || {};
   return withLock_(function () {
     const s = ownSite_(d.siteId, u);
-    const data = {
-      siteId: s.siteId, name: str_(d.name, 100), date: /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? d.date : '',
-      startTime: /^\d{2}:\d{2}$/.test(d.startTime || '') ? d.startTime : '',
-      endTime: /^\d{2}:\d{2}$/.test(d.endTime || '') ? d.endTime : '',
-      durationMin: Math.max(0, Math.round(num_(d.durationMin, 0))), capacity: Math.max(0, Math.round(num_(d.capacity, 0))),
-      price: Math.max(0, Math.round(num_(d.price, 0))), imageUrl: str_(d.imageUrl, 500), description: str_(d.description, 3000),
-      extra: JSON.stringify(d.extra || {}), status: d.status === 'closed' ? 'closed' : 'open', updatedAt: now_()
-    };
+    const data = planData_(d, s.siteId);
     if (!data.name) throw new Error('プラン名（予約枠名）を入力してください');
     if (d.planId) {
       const p = rows_('Plans').filter(function (x) { return x.planId === d.planId && x.siteId === s.siteId; })[0];
@@ -769,7 +776,7 @@ function logApi_(slot, model, purpose, status, msg) {
 function modelFor_(mode, purpose, user) {
   const base = PROPS.getProperty('GEMINI_MODEL') || 'gemini-3.8-flash';
   if (mode === 'carbon' && !(user && (isAdmin_(user) || bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL'))))) mode = 'helium';
-  if (mode === 'auto' || !mode) mode = (purpose === 'extract') ? 'neon' : 'helium';
+  if (mode === 'auto' || !mode) mode = (purpose === 'extract' || purpose === 'build') ? 'neon' : 'helium';
   const map = { helium: 'MODEL_HELIUM', neon: 'MODEL_NEON', carbon: 'MODEL_CARBON' };
   return PROPS.getProperty(map[mode] || 'MODEL_HELIUM') || base;
 }
@@ -906,6 +913,166 @@ function aiWrite(req) {
     : '次のメモをもとに、予約ページに載せる紹介文を300字前後・です・ます調で書いてください。本文のみを出力し、前置きや見出しは付けないでください。\n情報：' + ctx + '\nメモ：' + base;
   const text = generate_([{ text: prompt }], { model: modelFor_(g.mode, 'write', u), thinking: thinkingLevel_(g.level), temperature: 0.7, purpose: 'write' });
   return { text: cleanNarration_(text) };
+}
+
+/* =========================================================
+ * 写真 → Geminiで予約サイトを丸ごと作成（v1.1.0）
+ * ========================================================= */
+const INDUSTRIES = ['salon', 'school', 'clinic', 'hotel', 'outdoor', 'other'];
+const EXTRA_KEYS = ['staff', 'target', 'teacher', 'level', 'belongings', 'dept', 'doctor', 'needs',
+  'room', 'meal', 'checkin', 'area', 'rental', 'rain'];
+
+/**
+ * 写真（最大4枚：外観・看板・チラシ・メニュー表・料金表など）から予約サイトの下書きを作る。
+ * ここでは保存しない（下書きを返すだけ）。画像はDriveに保存してURLを返す。
+ */
+function aiBuildSite(req) {
+  const u = auth_(req);
+  const g = req.gemini || {};
+  const imgs = (Array.isArray(req.images) ? req.images : []).slice(0, 4);
+  if (!imgs.length) throw new Error('写真を1枚以上選んでください');
+
+  const parts = [];
+  const imageUrls = [];
+  let total = 0;
+  imgs.forEach(function (im, i) {
+    const mime = String(im.mimeType || 'image/jpeg');
+    if (!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('画像ファイル（JPEG/PNG/WebP）を選んでください');
+    const b64 = String(im.base64 || '').replace(/^data:[^,]+,/, '');
+    if (!b64) throw new Error('画像データが空です');
+    const bytes = Utilities.base64Decode(b64);
+    total += bytes.length;
+    if (total > 16 * 1024 * 1024) throw new Error('写真の合計サイズが大きすぎます');
+    let url = '';
+    try {
+      const f = saveBlob_(Utilities.newBlob(bytes, mime, 'build_' + u.userId + '_' + Date.now() + '_' + (i + 1) + '.jpg'), 'images', true);
+      url = imgUrl_(f.getId());
+    } catch (e) { console.warn(e); }
+    imageUrls.push(url);
+    parts.push({ text: '【写真' + (i + 1) + '】' });
+    parts.push({ inline_data: { mime_type: mime, data: b64 } });
+  });
+
+  const extraProps = {};
+  EXTRA_KEYS.forEach(function (k) { extraProps[k] = { type: 'STRING' }; });
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      title: { type: 'STRING', description: '店名・施設名・教室名など（サイト名）' },
+      industry: { type: 'STRING', enum: INDUSTRIES, description: 'salon=美容室・サロン, school=スクール・教室, clinic=病院・クリニック, hotel=宿泊施設, outdoor=BBQ・キャンプ場など, other=その他' },
+      catchCopy: { type: 'STRING', description: '30文字以内のキャッチコピー' },
+      description: { type: 'STRING', description: '予約サイトの紹介文。300字前後、です・ます調。写真から読み取れる事実をもとに書く' },
+      themeColor: { type: 'STRING', description: '写真の雰囲気・ロゴ色に合うテーマ色 #RRGGBB' },
+      headerImageIndex: { type: 'INTEGER', description: 'トップ画像に最も適した写真の番号（1始まり）。外観・店内・風景を優先し、文字だらけのチラシは避ける' },
+      address: { type: 'STRING', description: '写真に書かれた住所。無ければ空文字' },
+      mapQuery: { type: 'STRING', description: '地図検索用の施設名＋地名。分からなければ空文字' },
+      contact: { type: 'STRING', description: '写真に書かれた電話番号・メール・営業時間など。無ければ空文字' },
+      notice: { type: 'STRING', description: '予約時の注意事項（キャンセル規定・持ち物・駐車場など）。写真に無ければ一般的な短い注意を1〜2行' },
+      acceptMode: { type: 'STRING', enum: ['instant', 'approval'], description: '即時確定が自然ならinstant、要相談・個別調整が必要ならapproval' },
+      plans: {
+        type: 'ARRAY', description: '予約枠（メニュー・コース・イベント・プラン）。最大30件',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING' },
+            date: { type: 'STRING', description: 'YYYY-MM-DD。日付が決まっていない常設メニューは空文字' },
+            startTime: { type: 'STRING', description: 'HH:mm。不明なら空文字' },
+            endTime: { type: 'STRING', description: 'HH:mm。不明なら空文字' },
+            durationMin: { type: 'INTEGER', description: '所要時間（分）。不明なら0' },
+            price: { type: 'INTEGER', description: '料金（円・税込優先）。不明なら0' },
+            capacity: { type: 'INTEGER', description: '定員。不明なら0' },
+            description: { type: 'STRING', description: '100字程度の説明' },
+            extra: { type: 'OBJECT', properties: extraProps, description: '業種別項目（該当するものだけ）' }
+          },
+          required: ['name']
+        }
+      },
+      confidenceNote: { type: 'STRING', description: '読み取れなかった点・推測した点・確認してほしい点を短く' }
+    },
+    required: ['title', 'industry', 'description', 'plans']
+  };
+
+  const industry = INDUSTRIES.indexOf(req.industry) >= 0 ? req.industry : '';
+  const memo = str_(req.memo, 1500);
+  const prompt = '本日は' + today_() + '（日本時間）です。\n' +
+    '添付の写真（店舗・施設の外観や内観、看板、チラシ、メニュー表、料金表、時間割など）をもとに、' +
+    'ネット予約サイトの下書きを作成してください。\n' +
+    (industry ? '業種：' + industry + '（この業種で作成）\n' : '業種：写真から判断してください\n') +
+    (memo ? '運営者からの補足メモ：' + memo + '\n' : '') +
+    '規則：\n' +
+    '・店名、住所、電話番号、料金、日時などの事実は写真またはメモに書かれているものだけを使い、推測で作らない（不明は空文字・0）。\n' +
+    '・紹介文とキャッチコピーは、読み取れた事実の範囲で魅力が伝わるように書く。誇大表現・効果の断定（特に医療）はしない。\n' +
+    '・メニュー表・料金表の各項目はそれぞれ予約枠にする。イベント告知なら日付・時刻つきの予約枠にする。\n' +
+    '・年が書かれていない日付は本日以降で最も近い日付にする。過去の日付になるものは空文字にする。\n' +
+    '・業種別項目 extra は、salon:staff/target, school:teacher/level/belongings, clinic:dept/doctor/needs, ' +
+    'hotel:room/meal/checkin, outdoor:area/rental/rain のうち該当業種のものだけ、読み取れた場合のみ入れる。';
+  parts.push({ text: prompt });
+
+  const text = generate_(parts, {
+    model: modelFor_(g.mode, 'build', u), thinking: thinkingLevel_(g.level), schema: schema, temperature: 0.3, purpose: 'build'
+  });
+  let d;
+  try { d = JSON.parse(text); } catch (e) { throw new Error('AIの作成結果を読み取れませんでした。もう一度お試しください'); }
+
+  // 正規化
+  const valid = function (re, v) { return re.test(String(v || '')) ? String(v) : ''; };
+  const today = today_();
+  const plans = (Array.isArray(d.plans) ? d.plans : []).slice(0, 30).map(function (p) {
+    const date = valid(/^\d{4}-\d{2}-\d{2}$/, p.date);
+    const extra = {};
+    if (p.extra && typeof p.extra === 'object') {
+      EXTRA_KEYS.forEach(function (k) { if (p.extra[k]) extra[k] = str_(p.extra[k], 200); });
+    }
+    return {
+      name: str_(p.name, 100), date: date && date >= today ? date : '',
+      startTime: valid(/^\d{2}:\d{2}$/, p.startTime), endTime: valid(/^\d{2}:\d{2}$/, p.endTime),
+      durationMin: Math.max(0, Math.round(num_(p.durationMin, 0))), price: Math.max(0, Math.round(num_(p.price, 0))),
+      capacity: Math.max(0, Math.round(num_(p.capacity, 0))), description: str_(p.description, 3000), extra: extra
+    };
+  }).filter(function (p) { return p.name; });
+
+  let hi = Math.round(num_(d.headerImageIndex, 1)) - 1;
+  if (!(hi >= 0 && hi < imageUrls.length)) hi = 0;
+
+  return {
+    site: {
+      title: str_(d.title, 80), industry: INDUSTRIES.indexOf(d.industry) >= 0 ? d.industry : (industry || 'other'),
+      catchCopy: str_(d.catchCopy, 120), description: cleanNarration_(str_(d.description, 5000)),
+      themeColor: /^#[0-9a-fA-F]{6}$/.test(d.themeColor || '') ? d.themeColor : '',
+      headerImageUrl: imageUrls[hi] || '', address: str_(d.address, 200), mapQuery: str_(d.mapQuery, 200),
+      contact: str_(d.contact, 300), notice: str_(d.notice, 2000), acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant'
+    },
+    plans: plans,
+    imageUrls: imageUrls,
+    headerImageIndex: hi,
+    note: str_(d.confidenceNote, 500)
+  };
+}
+
+/** 下書き（サイト＋予約枠）をまとめて新規作成。公開範囲は必ず非公開。 */
+function createSiteBundle(req) {
+  const u = auth_(req);
+  const d = req.site || {};
+  const site = saveSite({ token: req.token, site: {
+    title: d.title, industry: INDUSTRIES.indexOf(d.industry) >= 0 ? d.industry : 'other', catchCopy: d.catchCopy,
+    description: d.description, themeColor: d.themeColor, headerImageUrl: d.headerImageUrl, address: d.address,
+    mapQuery: d.mapQuery, contact: d.contact, notice: d.notice, acceptMode: d.acceptMode, visibility: 'private'
+  } });
+  const plans = (Array.isArray(req.plans) ? req.plans : []).slice(0, 30);
+  let added = 0;
+  if (plans.length) {
+    withLock_(function () {
+      plans.forEach(function (p) {
+        const data = planData_(p, site.siteId);
+        if (!data.name) return;
+        data.planId = id_('P');
+        data.createdAt = now_();
+        append_('Plans', data);
+        added++;
+      });
+    });
+  }
+  return { siteId: site.siteId, planCount: added, ownerId: u.userId };
 }
 
 /* =========================================================

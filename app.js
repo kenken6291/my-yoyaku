@@ -125,6 +125,7 @@
     document.body.style.overflow = 'hidden';
   }
   function closeModal() {
+    if (typeof voice !== 'undefined' && voice.active && $('#modalBody').contains(voice.target)) voice.stop();
     $('#modal').classList.add('hidden');
     document.body.style.overflow = '';
   }
@@ -339,8 +340,9 @@
     state.sites = list;
     const box = $('#siteList');
     if (!list.length) {
-      box.innerHTML = `<div class="empty"><div class="big">🌱</div><p>まだ予約サイトがありません。<br>まずは1つ開設してみましょう。</p><button class="btn primary" id="emptyNew">＋ 予約サイトを開設</button></div>`;
+      box.innerHTML = `<div class="empty"><div class="big">🌱</div><p>まだ予約サイトがありません。<br>まずは1つ開設してみましょう。</p><div class="row-gap center"><button class="btn ai" id="emptyPhoto">📸 写真からAIで作成</button><button class="btn primary" id="emptyNew">＋ 予約サイトを開設</button></div></div>`;
       $('#emptyNew').onclick = () => newSite();
+      $('#emptyPhoto').onclick = () => openPhotoBuild();
       return;
     }
     box.innerHTML = list.map((s) => `
@@ -381,8 +383,11 @@
 
   function newSite() {
     openModal(`<h2>業種を選んでください</h2><p class="muted">あとから変更できます。</p>
+      <button class="btn ai block" data-photo-build>📸 写真からAIでまるごと作成する</button>
+      <p class="muted small center">または業種を選んで手入力で作成</p>
       <div class="vis-options">${Object.entries(TEMPLATES).map(([k, t]) => `<button class="vis-option btn ghost" style="justify-content:flex-start" data-ind="${k}">${t.label}</button>`).join('')}</div>`);
     $('#modalBody').onclick = (e) => {
+      if (e.target.closest('[data-photo-build]')) { openPhotoBuild(); return; }
       const b = e.target.closest('[data-ind]'); if (!b) return;
       closeModal();
       const t = TEMPLATES[b.dataset.ind];
@@ -490,6 +495,7 @@
   function bindEditor() {
     fillIndustrySelect();
     $('#newSiteBtn').onclick = newSite;
+    $('#photoBuildBtn').onclick = () => openPhotoBuild();
     $$('#editorTabs .tab').forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
     $('#siteIndustry').onchange = updateIndustryUI;
     $('#saveSiteBtn').onclick = () => saveSite().catch((e) => toast(e.message, 'error'));
@@ -543,6 +549,146 @@
     bindPlans();
     bindMedia();
     bindVisibility();
+  }
+
+  /* =========================================================
+   * 写真 → Geminiで予約サイトを丸ごと作成（v1.1.0）
+   * ========================================================= */
+  const PB_MAX = 4;
+  const pb = { images: [], industry: '', memo: '', draft: null };
+
+  function openPhotoBuild(reset = true) {
+    if (reset) { pb.images = []; pb.industry = ''; pb.memo = ''; pb.draft = null; }
+    openModal(`<h2>📸 写真から予約サイトを作成</h2>
+      <p class="muted small">お店・施設の外観や内観、看板、チラシ、メニュー表、料金表、時間割などを最大${PB_MAX}枚選んでください。Geminiがサイト名・紹介文・テーマ色・トップ画像・予約枠までまとめて下書きします。</p>
+      <div class="pb-thumbs" id="pbThumbs"></div>
+      <div class="row-gap">
+        <label class="btn primary file-btn">📷 撮影<input type="file" accept="image/*" capture="environment" id="pbCamera" hidden></label>
+        <label class="btn ghost file-btn">🖼️ 写真を選ぶ（複数可）<input type="file" accept="image/*" multiple id="pbFiles" hidden></label>
+      </div>
+      <label class="mt">業種
+        <select id="pbIndustry"><option value="">🤖 写真から自動で判断</option>${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('')}</select>
+      </label>
+      <label>補足メモ（任意）
+        <div class="voice-field"><textarea id="pbMemo" rows="3" maxlength="1500" placeholder="例：予約は1時間単位、定員4名、駐車場あり、土日のみ営業 など"></textarea>
+        <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="pbMemo">🎙️ 音声入力</button></div></div>
+      </label>
+      <p class="muted small">※AIは読み間違えることがあります。作成前に確認画面で内容をチェックできます。サイトは必ず🔒非公開で作成されます。</p>
+      <button class="btn ai block" id="pbRun" disabled>✨ AIで予約サイトを作成</button>`);
+    $('#pbIndustry').value = pb.industry;
+    $('#pbMemo').value = pb.memo;
+    $('#pbIndustry').onchange = (e) => (pb.industry = e.target.value);
+    $('#pbMemo').oninput = (e) => (pb.memo = e.target.value);
+    const onFiles = async (e) => {
+      const files = [...e.target.files]; e.target.value = '';
+      const room = PB_MAX - pb.images.length;
+      if (files.length > room) toast(`写真は${PB_MAX}枚までです（${room}枚だけ追加します）`, 'error');
+      for (const f of files.slice(0, Math.max(0, room))) {
+        try { pb.images.push(await resizeImage(f)); } catch (err) { toast(err.message, 'error'); }
+      }
+      renderPbThumbs();
+    };
+    $('#pbCamera').onchange = onFiles;
+    $('#pbFiles').onchange = onFiles;
+    $('#pbRun').onclick = runPhotoBuild;
+    renderPbThumbs();
+  }
+
+  function renderPbThumbs() {
+    const box = $('#pbThumbs'); if (!box) return;
+    box.innerHTML = pb.images.length
+      ? pb.images.map((im, i) => `<div class="pb-thumb"><img src="${im.dataUrl}" alt="写真${i + 1}"><span>${i + 1}</span><button type="button" data-pb-del="${i}" aria-label="削除">×</button></div>`).join('')
+      : `<div class="pb-empty">まだ写真がありません</div>`;
+    box.onclick = (e) => {
+      const b = e.target.closest('[data-pb-del]'); if (!b) return;
+      pb.images.splice(Number(b.dataset.pbDel), 1); renderPbThumbs();
+    };
+    $('#pbRun').disabled = !pb.images.length;
+  }
+
+  async function runPhotoBuild() {
+    if (!pb.images.length) return;
+    if (voice.active) voice.stop();
+    try {
+      const r = await api('aiBuildSite', {
+        images: pb.images.map(({ base64, mimeType }) => ({ base64, mimeType })),
+        industry: pb.industry, memo: pb.memo.trim(), gemini: geminiPrefs()
+      }, { loadingText: `AIが写真${pb.images.length}枚を読み取り、予約サイトを作成中…（30秒〜1分ほど）` });
+      const t = TEMPLATES[r.site.industry] || TEMPLATES.other;
+      if (!r.site.themeColor) r.site.themeColor = t.color;
+      pb.draft = r;
+      renderPbPreview();
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  function renderPbPreview() {
+    const d = pb.draft; const s = d.site;
+    const t = TEMPLATES[s.industry] || TEMPLATES.other;
+    const extraText = (x) => Object.entries(x || {}).map(([k, v]) => {
+      const f = Object.values(TEMPLATES).flatMap((tt) => tt.fields).find((ff) => ff.key === k);
+      return `${f ? f.label : k}：${v}`;
+    }).join(' ／ ');
+    openModal(`<h2>✨ AIの下書きができました</h2>
+      <p class="muted small">内容を確認・修正して「この内容で作成」を押してください。作成後も編集画面ですべて変更できます。</p>
+      ${d.note ? `<div class="pb-note">⚠️ ${esc(d.note)}</div>` : ''}
+      <div class="pb-cover" style="--c:${esc(s.themeColor)};${s.headerImageUrl ? `background-image:url('${esc(s.headerImageUrl)}')` : ''}"></div>
+      ${d.imageUrls.length > 1 ? `<p class="small"><b>トップ画像</b>（タップで変更）</p><div class="pb-thumbs pick" id="pbHeaderPick">${d.imageUrls.map((u, i) => u ? `<div class="pb-thumb ${u === s.headerImageUrl ? 'on' : ''}" data-hi="${i}"><img src="${pb.images[i]?.dataUrl || esc(u)}" alt=""><span>${i + 1}</span></div>` : '').join('')}<div class="pb-thumb ${s.headerImageUrl ? '' : 'on'}" data-hi="-1"><div class="pb-none">なし</div></div></div>` : ''}
+      <label>サイト名 <span class="req">必須</span><input id="pbTitle" maxlength="80" value="${esc(s.title)}"></label>
+      <div class="two-col">
+        <label>業種<select id="pbInd">${Object.entries(TEMPLATES).map(([k, tt]) => `<option value="${k}" ${k === s.industry ? 'selected' : ''}>${tt.label}</option>`).join('')}</select></label>
+        <label>テーマカラー<input type="color" id="pbColor" value="${esc(s.themeColor)}"></label>
+      </div>
+      <label>キャッチコピー<input id="pbCatch" maxlength="120" value="${esc(s.catchCopy)}"></label>
+      <label>紹介文<textarea id="pbDesc" rows="6">${esc(s.description)}</textarea></label>
+      <div class="two-col">
+        <label>住所<input id="pbAddress" maxlength="200" value="${esc(s.address)}"></label>
+        <label>お問い合わせ先<input id="pbContact" maxlength="300" value="${esc(s.contact)}"></label>
+      </div>
+      <label>予約時の注意事項<textarea id="pbNotice" rows="2">${esc(s.notice)}</textarea></label>
+      <label>予約の受付方法<select id="pbAccept"><option value="instant" ${s.acceptMode !== 'approval' ? 'selected' : ''}>即時確定</option><option value="approval" ${s.acceptMode === 'approval' ? 'selected' : ''}>承認制（運営者が確認してから確定）</option></select></label>
+      <h3 class="mt">📋 予約枠（${d.plans.length}件）</h3>
+      ${d.plans.length ? `<label class="check small"><input type="checkbox" id="pbAll" checked> すべて選択</label>
+      <ul class="pb-plans">${d.plans.map((p, i) => `<li><label class="check"><input type="checkbox" data-pi="${i}" checked><div>
+        <b>${esc(p.name)}</b>
+        <small>${[p.date ? fmtDate(p.date) : '日付自由', fmtTime(p), p.durationMin ? p.durationMin + '分' : '', p.price ? yen(p.price) : '', p.capacity ? '定員' + p.capacity : ''].filter(Boolean).map(esc).join(' ／ ')}</small>
+        ${p.description ? `<small class="muted">${esc(p.description)}</small>` : ''}
+        ${Object.keys(p.extra || {}).length ? `<small class="muted">${esc(extraText(p.extra))}</small>` : ''}
+      </div></label></li>`).join('')}</ul>` : `<p class="muted small">予約枠は読み取れませんでした。作成後に「予約枠」タブで追加できます。</p>`}
+      <div class="row-gap mt">
+        <button class="btn ghost" id="pbBack">← 写真を選び直す</button>
+        <button class="btn ghost" id="pbRetry">🔄 もう一度AIで作成</button>
+      </div>
+      <button class="btn primary block mt" id="pbCreate">🔒 この内容で作成（非公開）</button>`);
+
+    const sync = () => {
+      Object.assign(s, {
+        title: $('#pbTitle').value.trim(), industry: $('#pbInd').value, themeColor: $('#pbColor').value,
+        catchCopy: $('#pbCatch').value.trim(), description: $('#pbDesc').value.trim(), address: $('#pbAddress').value.trim(),
+        contact: $('#pbContact').value.trim(), notice: $('#pbNotice').value.trim(), acceptMode: $('#pbAccept').value
+      });
+    };
+    $('#pbHeaderPick')?.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-hi]'); if (!el) return;
+      sync();
+      const i = Number(el.dataset.hi);
+      s.headerImageUrl = i >= 0 ? d.imageUrls[i] : '';
+      renderPbPreview();
+    });
+    $('#pbAll')?.addEventListener('change', (e) => $$('[data-pi]').forEach((c) => (c.checked = e.target.checked)));
+    $('#pbBack').onclick = () => { sync(); openPhotoBuild(false); };
+    $('#pbRetry').onclick = () => runPhotoBuild();
+    $('#pbCreate').onclick = async () => {
+      sync();
+      if (!s.title) { toast('サイト名を入力してください', 'error'); $('#pbTitle').focus(); return; }
+      const plans = $$('[data-pi]').filter((c) => c.checked).map((c) => ({ ...d.plans[Number(c.dataset.pi)], status: 'open' }));
+      try {
+        const r = await api('createSiteBundle', { site: s, plans }, { loadingText: '予約サイトを作成中…' });
+        closeModal();
+        pb.images = []; pb.draft = null;
+        toast(`予約サイトを作成しました（予約枠${r.planCount}件）。内容を確認して公開範囲を設定しましょう`, 'ok');
+        await openEditor(r.siteId);
+      } catch (err) { toast(err.message, 'error'); }
+    };
   }
 
   /* ---------- 予約枠 ---------- */

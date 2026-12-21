@@ -299,3 +299,25 @@ summary { cursor: pointer; font-weight: 700; color: var(--primary-dark); }
   .card { padding: 16px; }
   .voice-interim { display: none; }
 }
+
+/* ===== 写真からAIで作成（v1.1.0） ===== */
+.btn.ai { background: linear-gradient(135deg, #22a06b, #2aa0b5); color: #fff; }
+.btn.ai:hover:not(:disabled) { filter: brightness(1.05); }
+.row-gap.center { justify-content: center; }
+.center { text-align: center; }
+.pb-thumbs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0 12px; }
+.pb-thumb { position: relative; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden; border: 2px solid var(--line); background: #f6f8f7; }
+.pb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pb-thumb span { position: absolute; left: 4px; top: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: .7rem; padding: 0 6px; border-radius: 99px; }
+.pb-thumb button { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; line-height: 1; }
+.pb-thumbs.pick .pb-thumb { cursor: pointer; }
+.pb-thumbs.pick .pb-thumb.on { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-light); }
+.pb-none { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: .85rem; }
+.pb-empty { grid-column: 1 / -1; text-align: center; padding: 22px; color: var(--muted); border: 2px dashed var(--line); border-radius: 10px; }
+.pb-cover { height: 140px; border-radius: 12px; margin: 8px 0 12px; background: var(--c, #22a06b) center / cover no-repeat; }
+.pb-note { background: #fff8e6; border: 1px solid #f0d58a; border-radius: 10px; padding: 8px 12px; font-size: .85rem; margin-bottom: 8px; }
+.pb-plans { list-style: none; padding: 0; margin: 8px 0 0; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.pb-plans li { padding: 8px 10px; border-bottom: 1px dashed var(--line); }
+.pb-plans li:last-child { border-bottom: 0; }
+.pb-plans .check > div { display: flex; flex-direction: column; gap: 2px; }
+@media (max-width: 520px) { .pb-thumbs { grid-template-columns: repeat(2, 1fr); } }

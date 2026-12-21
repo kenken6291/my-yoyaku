@@ -8,19 +8,23 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.4.0';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
 
 const HEADERS = {
-  Users: ['userId', 'email', 'nickname', 'passHash', 'salt', 'mustChange', 'role', 'status', 'agreedAt', 'createdAt', 'lastLogin'],
+  Users: ['userId', 'email', 'nickname', 'passHash', 'salt', 'mustChange', 'role', 'status', 'agreedAt', 'createdAt', 'lastLogin',
+    'brandName', 'brandMark', 'brandLogo', 'profileJson'],
   Sites: ['siteId', 'ownerId', 'title', 'industry', 'catchCopy', 'description', 'themeColor', 'headerImageUrl',
     'address', 'mapQuery', 'earthVideoUrl', 'narrationFileId', 'narrationText', 'contact', 'visibility', 'acceptMode',
-    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode'],
+    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode', 'brandName', 'brandMark', 'brandLogo', 'showOperator'],
   Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
-    'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt'],
-  Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt'],
+    'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt',
+    'bookingType', 'endDate', 'slotsPerHour', 'minUnits', 'maxUnits', 'closedWeekdays',
+    'acceptFrom', 'acceptUntil', 'cutoffHours', 'maxTotal'],
+  Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt',
+    'startDate', 'endDate', 'startTime', 'endTime', 'units'],
   AllowList: ['siteId', 'userId', 'enabled', 'addedAt'],
   ApiLog: ['time', 'keySlot', 'model', 'purpose', 'status', 'message']
 };
@@ -83,6 +87,8 @@ const ROUTES = {
   createSiteBundle: createSiteBundle,
   listMyImages: listMyImages,
   setSiteImage: setSiteImage,
+  saveBrand: saveBrand,
+  saveOperatorProfile: saveOperatorProfile,
   // 管理者
   getAdminSettings: getAdminSettings,
   saveAdminSettings: saveAdminSettings
@@ -239,7 +245,9 @@ function publicUser_(u) {
   return {
     userId: u.userId, email: u.email, nickname: u.nickname,
     mustChange: bool_(u.mustChange), isAdmin: isAdmin_(u),
-    carbonUnlocked: isAdmin_(u) || bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL'))
+    carbonUnlocked: isAdmin_(u) || bool_(PROPS.getProperty('CARBON_UNLOCKED_FOR_ALL')),
+    brand: { name: String(u.brandName || ''), mark: String(u.brandMark || ''), logo: String(u.brandLogo || '') },
+    profile: profileOf_(u)
   };
 }
 
@@ -405,24 +413,82 @@ function siteOut_(s) {
   return o;
 }
 
-function planOut_(p, used) {
+function planOut_(p, use) {
   let extra = {};
   try { extra = p.extra ? JSON.parse(p.extra) : {}; } catch (e) { extra = {}; }
   const cap = num_(p.capacity, 0);
-  return {
+  const type = BOOKING_TYPES.indexOf(p.bookingType) >= 0 ? p.bookingType : 'fixed';
+  const total = use ? use.total : 0;
+  const o = {
     planId: p.planId, siteId: p.siteId, name: p.name, date: p.date, startTime: p.startTime, endTime: p.endTime,
     durationMin: num_(p.durationMin, 0), capacity: cap, price: num_(p.price, 0), imageUrl: p.imageUrl,
     description: p.description, extra: extra, status: p.status || 'open',
-    reserved: used || 0, remaining: cap > 0 ? Math.max(0, cap - (used || 0)) : null
+    bookingType: type, endDate: p.endDate || '', slotsPerHour: num_(p.slotsPerHour, 1) || 1,
+    minUnits: Math.max(1, num_(p.minUnits, 1)), maxUnits: num_(p.maxUnits, 0),
+    closedWeekdays: String(p.closedWeekdays || ''),
+    reserved: total, remaining: type === 'fixed' && cap > 0 ? Math.max(0, cap - total) : null,
+    acceptFrom: p.acceptFrom || '', acceptUntil: p.acceptUntil || '', cutoffHours: num_(p.cutoffHours, 0), maxTotal: num_(p.maxTotal, 0)
   };
+  if (o.maxTotal > 0) o.totalLeft = Math.max(0, o.maxTotal - total);
+  o.autoStop = autoStop_(o);
+  if (type !== 'fixed') {
+    // 泊（日付）・時間枠ごとの予約数（今日以降のみ）
+    const today = today_(), u = {};
+    Object.keys((use && use.byKey) || {}).forEach(function (k) { if (k.slice(0, 10) >= today) u[k] = use.byKey[k]; });
+    o.usage = u;
+  }
+  return o;
 }
 
-function usedMap_(siteId) {
+/** 予約枠ごとの利用数 {planId: {total, byKey:{'YYYY-MM-DD' or 'YYYY-MM-DD HH:mm': 数}}} */
+function usageMap_(siteId) {
   const m = {};
   rows_('Reservations').forEach(function (r) {
-    if (r.siteId === siteId && r.status !== 'cancelled' && r.status !== 'rejected') m[r.planId] = (m[r.planId] || 0) + num_(r.count, 1);
+    if (r.siteId !== siteId || r.status === 'cancelled' || r.status === 'rejected') return;
+    const c = num_(r.count, 1);
+    const x = m[r.planId] = m[r.planId] || { total: 0, byKey: {} };
+    x.total += c;
+    resKeys_(r).forEach(function (k) { x.byKey[k] = (x.byKey[k] || 0) + c; });
   });
   return m;
+}
+
+/** 予約が占有する泊・時間枠のキー一覧 */
+function resKeys_(r) {
+  const keys = [];
+  if (!r.startDate) return keys;
+  if (r.startTime) { // 時間枠
+    const step = num_(r.units, 1) > 0 ? (toMin_(r.endTime) - toMin_(r.startTime)) / num_(r.units, 1) : 0;
+    for (let t = toMin_(r.startTime); step > 0 && t < toMin_(r.endTime); t += step) keys.push(r.startDate + ' ' + fromMin_(t));
+  } else { // 期間（泊）
+    for (let d = r.startDate; d < r.endDate && keys.length < 400; d = addDays_(d, 1)) keys.push(d);
+  }
+  return keys;
+}
+
+/** 予約枠ごとの合計数 {planId: 数} */
+function usageMapTotals_(siteId) {
+  const m = usageMap_(siteId), o = {};
+  Object.keys(m).forEach(function (k) { o[k] = m[k].total; });
+  return o;
+}
+
+/* ---------- 日付・時刻ヘルパー ---------- */
+const BOOKING_TYPES = ['fixed', 'stay', 'slot']; // 日時指定／期間（宿泊など）／時間枠（15分・1時間単位など）
+const SLOTS_PER_HOUR = [1, 2, 3, 4, 6, 12];
+function toMin_(hm) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(hm || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; }
+function fromMin_(n) { return ('0' + Math.floor(n / 60)).slice(-2) + ':' + ('0' + (n % 60)).slice(-2); }
+function addDays_(ds, n) { const d = new Date(ds + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function weekday_(ds) { return new Date(ds + 'T00:00:00Z').getUTCDay(); }
+function nightsBetween_(a, b) { return Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000); }
+function closedOn_(p, ds) { return String(p.closedWeekdays || '').split(',').indexOf(String(weekday_(ds))) >= 0; }
+function fmtJ_(ds) { return ds ? Number(ds.slice(5, 7)) + '/' + Number(ds.slice(8, 10)) + '(' + '日月火水木金土'.charAt(weekday_(ds)) + ')' : ''; }
+
+/** 予約の日時表示（メール・一覧用） */
+function whenText_(p, r) {
+  if (r && r.startDate && r.startTime) return fmtJ_(r.startDate) + ' ' + r.startTime + '〜' + r.endTime + '（' + r.units + '枠）';
+  if (r && r.startDate) return fmtJ_(r.startDate) + ' チェックイン 〜 ' + fmtJ_(r.endDate) + ' チェックアウト（' + r.units + '泊）';
+  return [p.date ? fmtJ_(p.date) : '', p.startTime ? p.startTime + (p.endTime ? '〜' + p.endTime : '') : ''].filter(String).join(' ');
 }
 
 function listMySites(req) {
@@ -450,7 +516,9 @@ function saveSite(req) {
     acceptMode: d.acceptMode === 'approval' ? 'approval' : 'instant', notice: str_(d.notice, 2000), updatedAt: now_(),
     headerFocus: FOCUS.indexOf(d.headerFocus) >= 0 ? d.headerFocus : 'center',
     galleryJson: JSON.stringify(cleanGallery_(d.gallery)),
-    calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'calendar'
+    calendarMode: CAL_MODES.indexOf(d.calendarMode) >= 0 ? d.calendarMode : 'calendar',
+    brandName: str_(d.brandName, 40), brandMark: mark_(d.brandMark), brandLogo: okImageUrl_(d.brandLogo),
+    showOperator: d.showOperator === 'off' ? 'off' : 'on'
   };
   if (!data.title) throw new Error('サイト名を入力してください');
   return withLock_(function () {
@@ -497,17 +565,19 @@ function getSite(req) {
     throw new Error('このページは公開されていないか、閲覧する権限がありません');
   }
   const isOwner = !!user && (s.ownerId === user.userId || isAdmin_(user));
-  const used = usedMap_(s.siteId);
+  const use = usageMap_(s.siteId);
   const today = today_();
   const plans = rows_('Plans').filter(function (p) {
     if (p.siteId !== s.siteId) return false;
     if (isOwner) return true;
-    return p.status !== 'closed' && (!p.date || p.date >= today);
-  }).map(function (p) { return planOut_(p, used[p.planId]); })
+    const last = (p.bookingType === 'stay' || p.bookingType === 'slot') ? (p.endDate || p.date) : p.date;
+    return p.status !== 'closed' && (!last || last >= today);
+  }).map(function (p) { return planOut_(p, use[p.planId]); })
     .sort(function (a, b) { return (String(a.date) + a.startTime).localeCompare(String(b.date) + b.startTime); });
   const owner = findUser_(s.ownerId);
   return {
-    site: siteOut_(s), plans: plans, isOwner: isOwner,
+    site: siteOut_(s), plans: plans, isOwner: isOwner, brand: brandOf_(s, owner),
+    operator: owner && s.showOperator !== 'off' ? publicProfile_(owner) : null,
     ownerName: owner ? owner.nickname : '', me: user ? publicUser_(user) : null
   };
 }
@@ -539,8 +609,36 @@ function planData_(d, siteId) {
     endTime: /^\d{2}:\d{2}$/.test(d.endTime || '') ? d.endTime : '',
     durationMin: Math.max(0, Math.round(num_(d.durationMin, 0))), capacity: Math.max(0, Math.round(num_(d.capacity, 0))),
     price: Math.max(0, Math.round(num_(d.price, 0))), imageUrl: str_(d.imageUrl, 500), description: str_(d.description, 3000),
-    extra: JSON.stringify(d.extra && typeof d.extra === 'object' ? d.extra : {}), status: d.status === 'closed' ? 'closed' : 'open', updatedAt: now_()
+    extra: JSON.stringify(d.extra && typeof d.extra === 'object' ? d.extra : {}), status: d.status === 'closed' ? 'closed' : 'open', updatedAt: now_(),
+    bookingType: BOOKING_TYPES.indexOf(d.bookingType) >= 0 ? d.bookingType : 'fixed',
+    endDate: /^\d{4}-\d{2}-\d{2}$/.test(d.endDate || '') ? d.endDate : '',
+    slotsPerHour: SLOTS_PER_HOUR.indexOf(Number(d.slotsPerHour)) >= 0 ? Number(d.slotsPerHour) : 1,
+    minUnits: Math.max(1, Math.round(num_(d.minUnits, 1))),
+    maxUnits: Math.max(0, Math.round(num_(d.maxUnits, 0))),
+    closedWeekdays: String(d.closedWeekdays || '').split(',').filter(function (x) { return /^[0-6]$/.test(x); }).join(','),
+    acceptFrom: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(d.acceptFrom || '') ? d.acceptFrom : '',
+    acceptUntil: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(d.acceptUntil || '') ? d.acceptUntil : '',
+    cutoffHours: Math.max(0, Math.min(24 * 90, Math.round(num_(d.cutoffHours, 0)))),
+    maxTotal: Math.max(0, Math.round(num_(d.maxTotal, 0)))
   };
+}
+
+/** 予約の種類ごとの入力チェック（savePlan / createSiteBundle で使用） */
+function checkPlan_(data) {
+  if (data.acceptFrom && data.acceptUntil && data.acceptUntil <= data.acceptFrom) throw new Error('受付締切日時は受付開始日時より後にしてください');
+  if (data.bookingType === 'fixed') return data;
+  if (!data.date) throw new Error(data.bookingType === 'stay' ? '受付開始日を入力してください' : '日付（開始日）を入力してください');
+  if (data.endDate && data.endDate < data.date) throw new Error('終了日は開始日以降にしてください');
+  if (data.bookingType === 'stay') {
+    if (!data.endDate) throw new Error('受付終了日（最終宿泊日）を入力してください');
+    if (data.maxUnits && data.maxUnits < data.minUnits) throw new Error('最長泊数は最短泊数以上にしてください');
+  }
+  if (data.bookingType === 'slot') {
+    if (!data.startTime || !data.endTime) throw new Error('時間枠予約は受付開始・終了時刻を入力してください');
+    if (toMin_(data.endTime) - toMin_(data.startTime) < 60 / data.slotsPerHour) throw new Error('受付時間が1枠より短くなっています');
+    data.durationMin = 60 / data.slotsPerHour;
+  }
+  return data;
 }
 
 function savePlan(req) {
@@ -548,7 +646,7 @@ function savePlan(req) {
   const d = req.plan || {};
   return withLock_(function () {
     const s = ownSite_(d.siteId, u);
-    const data = planData_(d, s.siteId);
+    const data = checkPlan_(planData_(d, s.siteId));
     if (!data.name) throw new Error('プラン名（予約枠名）を入力してください');
     if (d.planId) {
       const p = rows_('Plans').filter(function (x) { return x.planId === d.planId && x.siteId === s.siteId; })[0];
@@ -592,9 +690,49 @@ function reserve(req) {
 
     const count = Math.max(1, Math.round(num_(d.count, 1)));
     const cap = num_(p.capacity, 0);
-    if (cap > 0) {
-      const used = usedMap_(s.siteId)[p.planId] || 0;
-      if (used + count > cap) throw new Error('空きが不足しています（残り' + Math.max(0, cap - used) + '）');
+    const type = BOOKING_TYPES.indexOf(p.bookingType) >= 0 ? p.bookingType : 'fixed';
+    const today = today_();
+    const book = { startDate: '', endDate: '', startTime: '', endTime: '', units: '' };
+    const use = (usageMap_(s.siteId)[p.planId]) || { total: 0, byKey: {} };
+    const lastDay = p.endDate || p.date;
+    const po = planOut_(p, use);
+    if (po.autoStop) throw new Error(po.autoStop.label); // 受付期間外・締切・人数上限は自動で受付停止
+    if (num_(p.maxTotal, 0) > 0 && use.total + count > num_(p.maxTotal, 0)) throw new Error('受付人数の上限に達します（残り' + Math.max(0, num_(p.maxTotal, 0) - use.total) + '）');
+    if (type === 'fixed') {
+      if (cap > 0 && use.total + count > cap) throw new Error('空きが不足しています（残り' + Math.max(0, cap - use.total) + '）');
+      if (p.date) checkCutoff_(p, p.date, p.startTime || '23:59');
+    } else if (type === 'stay') {
+      const ci = String(d.checkIn || ''), co = String(d.checkOut || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ci) || !/^\d{4}-\d{2}-\d{2}$/.test(co) || co <= ci) throw new Error('チェックイン日とチェックアウト日を選んでください');
+      if (ci < today || ci < p.date || addDays_(co, -1) > lastDay) throw new Error('受付期間外の日付が含まれています');
+      const nights = nightsBetween_(ci, co);
+      const minN = Math.max(1, num_(p.minUnits, 1)), maxN = num_(p.maxUnits, 0);
+      if (nights < minN) throw new Error(minN + '泊以上でご予約ください');
+      if (maxN && nights > maxN) throw new Error(maxN + '泊までご予約いただけます');
+      for (let x = ci; x < co; x = addDays_(x, 1)) {
+        if (closedOn_(p, x)) throw new Error(fmtJ_(x) + 'は受付していません');
+        if (cap > 0 && (use.byKey[x] || 0) + count > cap) throw new Error(fmtJ_(x) + 'の空きが不足しています（残り' + Math.max(0, cap - (use.byKey[x] || 0)) + '）');
+      }
+      checkCutoff_(p, ci, p.startTime || '23:59');
+      book.startDate = ci; book.endDate = co; book.units = nights;
+    } else { // slot
+      const day = String(d.date || ''), st = String(d.startTime || '');
+      const step = 60 / (SLOTS_PER_HOUR.indexOf(num_(p.slotsPerHour, 1)) >= 0 ? num_(p.slotsPerHour, 1) : 1);
+      const units = Math.max(1, Math.round(num_(d.units, 1)));
+      const open = toMin_(p.startTime), close = toMin_(p.endTime), s0 = toMin_(st);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < today || day < p.date || day > lastDay || closedOn_(p, day)) throw new Error('この日は受付していません');
+      if (isNaN(s0) || s0 < open || (s0 - open) % step !== 0) throw new Error('開始時刻を選び直してください');
+      if (s0 + units * step > close) throw new Error('受付時間を超えています');
+      const minU = Math.max(1, num_(p.minUnits, 1)), maxU = num_(p.maxUnits, 0);
+      if (units < minU) throw new Error(minU + '枠以上でご予約ください');
+      if (maxU && units > maxU) throw new Error(maxU + '枠（' + maxU * step + '分）までご予約いただけます');
+      if (day === today && s0 <= toMin_(Utilities.formatDate(new Date(), TZ, 'HH:mm'))) throw new Error('すでに過ぎた時間です');
+      checkCutoff_(p, day, fromMin_(s0));
+      for (let i = 0; i < units; i++) {
+        const k = day + ' ' + fromMin_(s0 + i * step);
+        if (cap > 0 && (use.byKey[k] || 0) + count > cap) throw new Error(fromMin_(s0 + i * step) + 'の枠が埋まっています');
+      }
+      book.startDate = day; book.endDate = day; book.startTime = fromMin_(s0); book.endTime = fromMin_(s0 + units * step); book.units = units;
     }
     const name = str_(d.name, 50) || (user ? user.nickname : '');
     const email = norm_(d.email) || (user ? user.email : '');
@@ -605,16 +743,18 @@ function reserve(req) {
     const r = {
       resId: id_('R'), siteId: s.siteId, planId: p.planId, userId: user ? user.userId : '', name: name, email: email,
       phone: str_(d.phone, 30), count: count, memo: str_(d.memo, 1000),
-      status: s.acceptMode === 'approval' ? 'pending' : 'confirmed', createdAt: now_(), updatedAt: now_()
+      status: s.acceptMode === 'approval' ? 'pending' : 'confirmed', createdAt: now_(), updatedAt: now_(),
+      startDate: book.startDate, endDate: book.endDate, startTime: book.startTime, endTime: book.endTime, units: book.units
     };
     append_('Reservations', r);
 
-    const when = [p.date, p.startTime && (p.startTime + (p.endTime ? '〜' + p.endTime : ''))].filter(String).join(' ');
+    const when = whenText_(p, r);
+    const fee = num_(p.price, 0) > 0 ? num_(p.price, 0) * (type === 'fixed' ? 1 : num_(r.units, 1)) * count : 0;
     const statusText = r.status === 'pending' ? '仮予約（主催者の承認待ち）' : '予約確定';
     sendMail_(email, '【' + s.title + '】ご予約を受け付けました',
       name + ' 様\n\n以下の内容で受け付けました（' + statusText + '）。\n\n' +
-      '予約サイト：' + s.title + '\nプラン：' + p.name + '\n日時：' + (when || '—') + '\n人数：' + count +
-      '\n\n' + (s.contact ? 'お問い合わせ：' + s.contact + '\n\n' : '') +
+      '予約サイト：' + s.title + '\nプラン：' + p.name + '\n日時：' + (when || '—') + '\n人数・数量：' + count +
+      (fee ? '\n料金の目安：' + fee.toLocaleString() + '円' : '') + '\n\n' + (s.contact ? 'お問い合わせ：' + s.contact + '\n\n' : '') +
       '※予約に関するやり取り・トラブルは、利用者と予約サイト運営者の当事者間で解決してください。');
     const owner = findUser_(s.ownerId);
     if (owner) {
@@ -633,7 +773,8 @@ function listReservations(req) {
   rows_('Plans').forEach(function (p) { if (p.siteId === s.siteId) plans[p.planId] = p; });
   return rows_('Reservations').filter(function (r) { return r.siteId === s.siteId; }).map(function (r) {
     const p = plans[r.planId] || {};
-    return { resId: r.resId, planId: r.planId, planName: p.name || '(削除済の枠)', date: p.date || '', startTime: p.startTime || '',
+    return { resId: r.resId, planId: r.planId, planName: p.name || '(削除済の枠)', date: r.startDate || p.date || '', startTime: r.startTime || p.startTime || '',
+      when: whenText_(p, r), bookingType: p.bookingType || 'fixed',
       name: r.name, email: r.email, phone: r.phone, count: num_(r.count, 1), memo: r.memo, status: r.status, createdAt: r.createdAt };
   }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 }
@@ -662,8 +803,8 @@ function myReservations(req) {
   rows_('Plans').forEach(function (p) { plans[p.planId] = p; });
   return rows_('Reservations').filter(function (r) { return r.userId === u.userId || r.email === u.email; }).map(function (r) {
     const s = sites[r.siteId] || {}, p = plans[r.planId] || {};
-    return { resId: r.resId, siteId: r.siteId, siteTitle: s.title || '(削除済)', planName: p.name || '(削除済)', date: p.date || '',
-      startTime: p.startTime || '', count: num_(r.count, 1), status: r.status, createdAt: r.createdAt };
+    return { resId: r.resId, siteId: r.siteId, siteTitle: s.title || '(削除済)', planName: p.name || '(削除済)', date: r.startDate || p.date || '',
+      startTime: r.startTime || p.startTime || '', when: whenText_(p, r), count: num_(r.count, 1), status: r.status, createdAt: r.createdAt };
   }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 }
 
@@ -828,6 +969,113 @@ function setSiteImage(req) {
 }
 
 /* =========================================================
+ * ヘッダーの表示名（ブランド）— 運営者ごと・サイトごと（v1.3.0）
+ * ========================================================= */
+function mark_(v) { return Array.from(String(v || '').trim()).slice(0, 2).join(''); }
+
+/** 運営者（自分）のヘッダー表示を保存 */
+function saveBrand(req) {
+  const u = auth_(req);
+  const b = req.brand || {};
+  update_('Users', u._row, { brandName: str_(b.name, 40), brandMark: mark_(b.mark), brandLogo: okImageUrl_(b.logo) });
+  return publicUser_(findUser_(u.userId));
+}
+
+/** 公開ページのヘッダー表示：サイト個別 → 運営者の設定 → 空（アプリ名） */
+function brandOf_(s, owner) {
+  const o = owner || {};
+  return {
+    name: String(s.brandName || o.brandName || ''),
+    mark: String(s.brandMark || o.brandMark || ''),
+    logo: String(s.brandLogo || o.brandLogo || '')
+  };
+}
+
+/* =========================================================
+ * 運営者紹介（会社・個人・問い合わせ・資格・関連ホームページ）（v1.3.0）
+ * ========================================================= */
+const OP_KINDS = ['individual', 'company', 'group'];
+
+function profileOf_(u) {
+  let p = {};
+  try { p = u.profileJson ? JSON.parse(u.profileJson) : {}; } catch (e) { p = {}; }
+  return p && typeof p === 'object' ? p : {};
+}
+
+function cleanProfile_(d) {
+  d = d || {};
+  const url = function (v) { try { return okImageUrl_(v); } catch (e) { return ''; } };
+  return {
+    kind: OP_KINDS.indexOf(d.kind) >= 0 ? d.kind : 'individual',
+    name: str_(d.name, 80), representative: str_(d.representative, 60), title: str_(d.title, 60),
+    photo: url(d.photo), intro: str_(d.intro, 3000), address: str_(d.address, 200),
+    phone: str_(d.phone, 30), email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(d.email || '').trim()) ? String(d.email).trim() : '',
+    hours: str_(d.hours, 200), qualifications: str_(d.qualifications, 2000), license: str_(d.license, 300),
+    links: (Array.isArray(d.links) ? d.links : []).map(function (l) {
+      return { label: str_(l && l.label, 40), url: url(l && l.url) };
+    }).filter(function (l) { return l.url; }).slice(0, 8)
+  };
+}
+
+/** 運営者紹介を保存（公開ページに表示されます） */
+function saveOperatorProfile(req) {
+  const u = auth_(req);
+  update_('Users', u._row, { profileJson: JSON.stringify(cleanProfile_(req.profile)) });
+  return publicUser_(findUser_(u.userId));
+}
+
+/** 公開ページ用（内容がなければ null） */
+function publicProfile_(owner) {
+  const p = profileOf_(owner);
+  const has = ['name', 'intro', 'address', 'phone', 'email', 'hours', 'qualifications', 'license', 'representative'].some(function (k) { return p[k]; }) || (p.links && p.links.length);
+  if (!has) return null;
+  const o = cleanProfile_(p);
+  if (!o.name) o.name = owner.nickname;
+  return o;
+}
+
+/* =========================================================
+ * 自動受付停止（受付期間・締切・受付人数）（v1.4.0）
+ * ========================================================= */
+/** 日本時間の日時（ミリ秒） */
+function dtMs_(ds, hm) { return new Date(ds + 'T' + (hm || '00:00') + ':00+09:00').getTime(); }
+function fmtDT_(v) { return v ? fmtJ_(v.slice(0, 10)) + ' ' + v.slice(11, 16) : ''; }
+
+/**
+ * 予約枠全体として自動で受付を止める理由（なければ null）
+ * before＝受付開始前 / closed＝締切・期間終了 / full＝人数上限・満員
+ */
+function autoStop_(o) {
+  const now = Date.now();
+  if (o.acceptFrom && now < dtMs_(o.acceptFrom.slice(0, 10), o.acceptFrom.slice(11, 16))) {
+    return { code: 'before', label: '受付開始前（' + fmtDT_(o.acceptFrom) + 'から受付）' };
+  }
+  if (o.acceptUntil && now > dtMs_(o.acceptUntil.slice(0, 10), o.acceptUntil.slice(11, 16))) {
+    return { code: 'closed', label: '受付を締め切りました（' + fmtDT_(o.acceptUntil) + 'まで）' };
+  }
+  if (o.maxTotal > 0 && o.reserved >= o.maxTotal) return { code: 'full', label: '受付人数（' + o.maxTotal + '）に達したため受付終了' };
+  if (o.bookingType === 'fixed') {
+    if (o.capacity > 0 && o.reserved >= o.capacity) return { code: 'full', label: '満員のため受付終了' };
+    if (o.date && now > dtMs_(o.date, o.startTime || '23:59') - o.cutoffHours * 3600000) {
+      return { code: 'closed', label: o.cutoffHours ? '締切（開始の' + cutoffText_(o.cutoffHours) + '前まで）を過ぎました' : '受付期間が終了しました' };
+    }
+  } else {
+    const last = o.endDate || o.date;
+    if (last && last < today_()) return { code: 'closed', label: '受付期間が終了しました' };
+  }
+  return null;
+}
+function cutoffText_(h) { return h % 24 === 0 ? (h / 24) + '日' : h + '時間'; }
+
+/** 予約しようとしている開始時刻が締切を過ぎていないか */
+function checkCutoff_(p, ds, hm) {
+  const h = num_(p.cutoffHours, 0);
+  if (Date.now() > dtMs_(ds, hm || '00:00') - h * 3600000) {
+    throw new Error(h ? '受付は開始の' + cutoffText_(h) + '前までです' : 'すでに受付時間を過ぎています');
+  }
+}
+
+/* =========================================================
  * Gemini（3段階キー・フェイルオーバー／モード／思考レベル）
  * ========================================================= */
 function apiKeys_() {
@@ -979,12 +1227,14 @@ function aiExtract(req) {
 function aiWrite(req) {
   const u = auth_(req);
   const g = req.gemini || {};
-  const kind = req.kind === 'catch' ? 'catch' : 'description';
+  const kind = req.kind === 'catch' ? 'catch' : req.kind === 'profile' ? 'profile' : 'description';
   const base = str_(req.text, 3000);
   const ctx = str_(req.context, 1000);
   const prompt = kind === 'catch'
     ? '次の予約サイトのキャッチコピーを1つだけ、30文字以内で出力してください。前置き・説明・記号の飾りは不要です。\n情報：' + ctx + '\n' + base
-    : '次のメモをもとに、予約ページに載せる紹介文を300字前後・です・ます調で書いてください。本文のみを出力し、前置きや見出しは付けないでください。\n情報：' + ctx + '\nメモ：' + base;
+    : kind === 'profile'
+      ? '次のメモをもとに、予約サイトに載せる「運営者紹介」の文章を200〜300字・です・ます調で書いてください。メモにない経歴・資格・実績・数字は絶対に付け加えず、誇張もしないでください。本文のみを出力し、前置きや見出しは付けないでください。\n情報：' + ctx + '\nメモ：' + base
+      : '次のメモをもとに、予約ページに載せる紹介文を300字前後・です・ます調で書いてください。本文のみを出力し、前置きや見出しは付けないでください。\n情報：' + ctx + '\nメモ：' + base;
   const text = generate_([{ text: prompt }], { model: modelFor_(g.mode, 'write', u), thinking: thinkingLevel_(g.level), temperature: 0.7, purpose: 'write' });
   return { text: cleanNarration_(text) };
 }

@@ -1,5 +1,5 @@
 /**
- * マイ予約サイト（RESERVA風 マルチテナント予約管理）— GASバックエンド Code.gs
+ * マイ予約サイト（マルチテナント予約管理）— GASバックエンド Code.gs
  *
  * 構成：GitHub Pages(フロント) → fetch(POST, text/plain) → このGAS → スプレッドシート / Drive / Gemini
  * スプレッドシートはスクリプトプロパティ SPREADSHEET_ID で指定します（スタンドアロンGAS推奨）。
@@ -8,7 +8,7 @@
  */
 
 const APP_NAME = 'マイ予約サイト';
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.10.1';
 const PROPS = PropertiesService.getScriptProperties();
 const SESSION_TTL = 21600; // 6時間（CacheServiceの上限）
 const TZ = 'Asia/Tokyo';
@@ -18,11 +18,11 @@ const HEADERS = {
     'brandName', 'brandMark', 'brandLogo', 'profileJson'],
   Sites: ['siteId', 'ownerId', 'title', 'industry', 'catchCopy', 'description', 'themeColor', 'headerImageUrl',
     'address', 'mapQuery', 'earthVideoUrl', 'narrationFileId', 'narrationText', 'contact', 'visibility', 'acceptMode',
-    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode', 'brandName', 'brandMark', 'brandLogo', 'showOperator'],
+    'notice', 'createdAt', 'updatedAt', 'headerFocus', 'galleryJson', 'calendarMode', 'brandName', 'brandMark', 'brandLogo', 'showOperator', 'mailJson'],
   Plans: ['planId', 'siteId', 'name', 'date', 'startTime', 'endTime', 'durationMin', 'capacity', 'price',
     'imageUrl', 'description', 'extra', 'status', 'createdAt', 'updatedAt',
     'bookingType', 'endDate', 'slotsPerHour', 'minUnits', 'maxUnits', 'closedWeekdays',
-    'acceptFrom', 'acceptUntil', 'cutoffHours', 'maxTotal', 'acceptMode'],
+    'acceptFrom', 'acceptUntil', 'cutoffHours', 'maxTotal', 'acceptMode', 'meetingUrl', 'meetingInfo'],
   Reservations: ['resId', 'siteId', 'planId', 'userId', 'name', 'email', 'phone', 'count', 'memo', 'status', 'createdAt', 'updatedAt',
     'startDate', 'endDate', 'startTime', 'endTime', 'units'],
   AllowList: ['siteId', 'userId', 'enabled', 'addedAt'],
@@ -89,6 +89,9 @@ const ROUTES = {
   setSiteImage: setSiteImage,
   saveBrand: saveBrand,
   saveOperatorProfile: saveOperatorProfile,
+  saveMailTemplates: saveMailTemplates,
+  aiMailTemplate: aiMailTemplate,
+  previewMail: previewMail,
   // 管理者
   getAdminSettings: getAdminSettings,
   saveAdminSettings: saveAdminSettings
@@ -283,9 +286,32 @@ function auth_(req) {
   return u;
 }
 
-function sendMail_(to, subject, body) {
+/**
+ * メール送信
+ * 発信元は スクリプトプロパティ MAIL_FROM（未設定なら DEFAULT_MAIL_FROM）。
+ *  - GASを実行しているアカウントがそのアドレスなら、そのまま送信
+ *  - 別のアカウントで実行している場合は、Gmailの「他のアドレスからメールを送信（エイリアス）」に登録済みなら from に指定して送信
+ *  - どちらでもなければ、返信先（Reply-To）をそのアドレスにして送信
+ */
+const DEFAULT_MAIL_FROM = 'my60smyrules@gmail.com';
+function mailFrom_() { return String(PROPS.getProperty('MAIL_FROM') || DEFAULT_MAIL_FROM).trim().toLowerCase(); }
+
+function sendMail_(to, subject, body, fromName, replyTo) {
   try {
-    MailApp.sendEmail({ to: to, subject: subject, body: body, name: APP_NAME });
+    const from = mailFrom_();
+    const name = fromName || APP_NAME;
+    const reply = replyTo || from; // 予約者向けは運営者の連絡先メールを返信先にする
+    let me = '';
+    try { me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase(); } catch (e) { me = ''; }
+    if (from && me && from !== me) {
+      let aliases = [];
+      try { aliases = GmailApp.getAliases().map(function (a) { return String(a).toLowerCase(); }); } catch (e) { aliases = []; }
+      if (aliases.indexOf(from) >= 0) {
+        GmailApp.sendEmail(to, subject, body, { from: from, name: name, replyTo: reply });
+        return true;
+      }
+    }
+    MailApp.sendEmail({ to: to, subject: subject, body: body, name: name, replyTo: reply || undefined });
     return true;
   } catch (e) {
     console.warn('mail error: ' + e);
@@ -417,6 +443,8 @@ function siteOut_(s) {
   delete o.galleryJson;
   o.headerFocus = FOCUS.indexOf(s.headerFocus) >= 0 ? s.headerFocus : 'center';
   o.calendarMode = CAL_MODES.indexOf(s.calendarMode) >= 0 ? s.calendarMode : 'week';
+  o.mails = mailTpl_(s, true);
+  delete o.mailJson;
   return o;
 }
 
@@ -435,7 +463,8 @@ function planOut_(p, use) {
     closedWeekdays: String(p.closedWeekdays || ''),
     reserved: total, remaining: type === 'fixed' && cap > 0 ? Math.max(0, cap - total) : null,
     acceptFrom: p.acceptFrom || '', acceptUntil: p.acceptUntil || '', cutoffHours: num_(p.cutoffHours, 0), maxTotal: num_(p.maxTotal, 0),
-    acceptMode: p.acceptMode === 'approval' || p.acceptMode === 'instant' ? p.acceptMode : ''
+    acceptMode: p.acceptMode === 'approval' || p.acceptMode === 'instant' ? p.acceptMode : '',
+    meetingUrl: p.meetingUrl || '', meetingInfo: p.meetingInfo || '', online: !!p.meetingUrl
   };
   if (o.maxTotal > 0) o.totalLeft = Math.max(0, o.maxTotal - total);
   o.autoStop = autoStop_(o);
@@ -581,11 +610,18 @@ function getSite(req) {
     if (isOwner) return true;
     const last = (p.bookingType === 'stay' || p.bookingType === 'slot') ? (p.endDate || p.date) : p.date;
     return p.status !== 'closed' && (!last || last >= today);
-  }).map(function (p) { return planOut_(p, use[p.planId]); })
+  }).map(function (p) {
+    const o = planOut_(p, use[p.planId]);
+    if (!isOwner) { delete o.meetingUrl; delete o.meetingInfo; } // ビデオ通話URLは確定メールだけで案内（公開しない）
+    return o;
+  })
     .sort(function (a, b) { return (String(a.date) + a.startTime).localeCompare(String(b.date) + b.startTime); });
   const owner = findUser_(s.ownerId);
   return {
-    site: siteOut_(s), plans: plans, isOwner: isOwner, brand: brandOf_(s, owner),
+    site: (function () { const o = siteOut_(s); if (!isOwner) delete o.mails; return o; })(),
+    mailDefaults: isOwner ? DEFAULT_MAILS : undefined,
+    mailContact: isOwner ? contactBlock_(s) : undefined, mailNoreply: isOwner ? MAIL_NOREPLY : undefined, mailReplyTo: isOwner ? replyTo_(s) : undefined,
+    plans: plans, isOwner: isOwner, brand: brandOf_(s, owner),
     operator: owner && s.showOperator !== 'off' ? publicProfile_(owner) : null,
     ownerName: owner ? owner.nickname : '', me: user ? publicUser_(user) : null
   };
@@ -629,7 +665,8 @@ function planData_(d, siteId) {
     acceptUntil: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(d.acceptUntil || '') ? d.acceptUntil : '',
     cutoffHours: Math.max(0, Math.min(24 * 90, Math.round(num_(d.cutoffHours, 0)))),
     maxTotal: Math.max(0, Math.round(num_(d.maxTotal, 0))),
-    acceptMode: d.acceptMode === 'approval' || d.acceptMode === 'instant' ? d.acceptMode : '' // ''＝サイトの設定に従う
+    acceptMode: d.acceptMode === 'approval' || d.acceptMode === 'instant' ? d.acceptMode : '', // ''＝サイトの設定に従う
+    meetingUrl: meetingUrl_(d.meetingUrl), meetingInfo: str_(d.meetingInfo, 500)
   };
 }
 
@@ -766,11 +803,8 @@ function reserve(req) {
     const when = whenText_(p, r);
     const fee = num_(p.price, 0) > 0 ? num_(p.price, 0) * (type === 'fixed' ? 1 : num_(r.units, 1)) * count : 0;
     const statusText = r.status === 'pending' ? '仮予約（主催者の承認待ち）' : '予約確定';
-    sendMail_(email, '【' + s.title + '】ご予約を受け付けました',
-      name + ' 様\n\n以下の内容で受け付けました（' + statusText + '）。\n\n' +
-      '予約サイト：' + s.title + '\nプラン：' + p.name + '\n日時：' + (when || '—') + '\n人数・数量：' + count +
-      (fee ? '\n料金の目安：' + fee.toLocaleString() + '円' : '') + '\n\n' + (s.contact ? 'お問い合わせ：' + s.contact + '\n\n' : '') +
-      '※予約に関するやり取り・トラブルは、利用者と予約サイト運営者の当事者間で解決してください。');
+    const m = renderMail_(s, p, r, r.status === 'pending' ? 'pending' : 'confirmed', {});
+    sendMail_(email, m.subject, m.body, senderName_(s), replyTo_(s));
     const owner = findUser_(s.ownerId);
     if (owner) {
       sendMail_(owner.email, '【' + APP_NAME + '】新しい予約：' + s.title,
@@ -789,7 +823,7 @@ function listReservations(req) {
   return rows_('Reservations').filter(function (r) { return r.siteId === s.siteId; }).map(function (r) {
     const p = plans[r.planId] || {};
     return { resId: r.resId, planId: r.planId, planName: p.name || '(削除済の枠)', date: r.startDate || p.date || '', startTime: r.startTime || p.startTime || '',
-      when: whenText_(p, r), bookingType: p.bookingType || 'fixed',
+      when: whenText_(p, r), bookingType: p.bookingType || 'fixed', meetingUrl: p.meetingUrl || '', meetingInfo: p.meetingInfo || '',
       name: r.name, email: r.email, phone: r.phone, count: num_(r.count, 1), memo: r.memo, status: r.status, createdAt: r.createdAt };
   }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 }
@@ -804,8 +838,9 @@ function updateReservation(req) {
     const s = ownSite_(r.siteId, u);
     update_('Reservations', r._row, { status: req.status, updatedAt: now_() });
     if (req.notify) {
-      const label = { confirmed: '予約が確定しました', cancelled: '予約がキャンセルされました', rejected: '予約をお受けできませんでした', done: 'ご利用ありがとうございました', pending: '予約を確認中です' }[req.status];
-      sendMail_(r.email, '【' + s.title + '】' + label, r.name + ' 様\n\n' + label + '。\n\n予約サイト：' + s.title + (s.contact ? '\nお問い合わせ：' + s.contact : ''));
+      const p = rows_('Plans').filter(function (x) { return x.planId === r.planId; })[0] || {};
+      const m = renderMail_(s, p, r, req.status, { message: req.message, meetingUrl: req.meetingUrl, meetingInfo: req.meetingInfo });
+      sendMail_(r.email, m.subject, m.body, senderName_(s), replyTo_(s));
     }
     return { message: '更新しました' };
   });
@@ -832,6 +867,11 @@ function cancelMyReservation(req) {
     const s = findSite_(r.siteId);
     const owner = s && findUser_(s.ownerId);
     if (owner) sendMail_(owner.email, '【' + APP_NAME + '】予約キャンセル：' + s.title, r.name + ' 様の予約がキャンセルされました。');
+    if (s) {
+      const p = rows_('Plans').filter(function (x) { return x.planId === r.planId; })[0] || {};
+      const m = renderMail_(s, p, r, 'cancelled', {});
+      sendMail_(r.email, m.subject, m.body, senderName_(s), replyTo_(s));
+    }
     return { message: 'キャンセルしました' };
   });
 }
@@ -1088,6 +1128,160 @@ function checkCutoff_(p, ds, hm) {
   if (Date.now() > dtMs_(ds, hm || '00:00') - h * 3600000) {
     throw new Error(h ? '受付は開始の' + cutoffText_(h) + '前までです' : 'すでに受付時間を過ぎています');
   }
+}
+
+/* =========================================================
+ * 返信メール（テンプレート・Gemini作成・ビデオ通話リンク）（v1.10.0）
+ * ========================================================= */
+const MAIL_KINDS = ['pending', 'confirmed', 'rejected', 'cancelled', 'done'];
+const MAIL_FOOT = '※予約に関するやり取り・トラブルは、利用者と予約サイト運営者の当事者間で解決してください。';
+const MAIL_NOREPLY = '――――――――――\n※このメールは送信専用アドレスから自動でお送りしています。このメールへのご返信にはお答えできません。\nご予約に関するお問い合わせは、上記「お問い合わせ先（予約サイト運営者）」へ直接ご連絡ください。';
+
+/** 予約サイト運営者の連絡先（運営者紹介 → サイトのお問い合わせ先） */
+function contactBlock_(s) {
+  const owner = findUser_(s.ownerId);
+  const pf = owner ? profileOf_(owner) : {};
+  const lines = ['■お問い合わせ先（予約サイト運営者）'];
+  lines.push('運営者：' + (pf.name || s.brandName || (owner && owner.nickname) || s.title));
+  if (pf.phone) lines.push('電話：' + pf.phone);
+  if (pf.email) lines.push('メール：' + pf.email);
+  if (pf.hours) lines.push('受付時間：' + pf.hours);
+  if (s.contact) lines.push((pf.phone || pf.email ? 'その他の連絡先：' : '連絡先：') + s.contact);
+  if (!pf.phone && !pf.email && !s.contact) lines.push('ご予約いただいた予約サイトの「運営者紹介」をご確認ください。');
+  return lines.join('\n');
+}
+/** 返信先（運営者の公開メールアドレスがあればそれ） */
+function replyTo_(s) {
+  const owner = findUser_(s.ownerId);
+  const pf = owner ? profileOf_(owner) : {};
+  const re = /[^\s@<>（）()]+@[^\s@<>（）()]+\.[^\s@<>（）()]+/;
+  if (pf.email && re.test(pf.email)) return pf.email;
+  const m = re.exec(String(s.contact || ''));
+  return m ? m[0] : '';
+}
+const DEFAULT_MAILS = {
+  pending: { subject: '【{サイト名}】仮予約を受け付けました',
+    body: '{お名前} 様\n\nこのたびはお申し込みありがとうございます。\n以下の内容で仮予約を受け付けました。運営者が内容を確認し、確定しましたら改めてご連絡いたします。\n\n■ご予約内容\nプラン：{プラン}\n日時：{日時}\n人数・数量：{人数}\n{料金}\n予約番号：{予約番号}\n\n{メッセージ}\n\n{サイト名}\n{問い合わせ先}\n\n' + MAIL_FOOT },
+  confirmed: { subject: '【{サイト名}】ご予約が確定しました',
+    body: '{お名前} 様\n\nご予約が確定しました。当日お会いできるのを楽しみにしております。\n\n■ご予約内容\nプラン：{プラン}\n日時：{日時}\n人数・数量：{人数}\n{料金}\n予約番号：{予約番号}\n\n{ビデオ通話}\n\n{メッセージ}\n\n{注意事項}\n\n{サイト名}\n{問い合わせ先}\n\n' + MAIL_FOOT },
+  rejected: { subject: '【{サイト名}】ご予約をお受けできませんでした',
+    body: '{お名前} 様\n\nお申し込みいただいたご予約（{プラン}／{日時}）は、誠に申し訳ございませんがお受けすることができませんでした。\n\n{メッセージ}\n\nまたのご利用をお待ちしております。\n\n{サイト名}\n{問い合わせ先}\n\n' + MAIL_FOOT },
+  cancelled: { subject: '【{サイト名}】ご予約のキャンセルについて',
+    body: '{お名前} 様\n\n以下のご予約はキャンセルとなりました。\n\nプラン：{プラン}\n日時：{日時}\n予約番号：{予約番号}\n\n{メッセージ}\n\n{サイト名}\n{問い合わせ先}\n\n' + MAIL_FOOT },
+  done: { subject: '【{サイト名}】ご利用ありがとうございました',
+    body: '{お名前} 様\n\n先日は「{プラン}」をご利用いただき、ありがとうございました。\n\n{メッセージ}\n\nまたのご利用を心よりお待ちしております。\n\n{サイト名}\n{問い合わせ先}\n\n' + MAIL_FOOT }
+};
+
+/** ビデオ通話URL（https のみ） */
+function meetingUrl_(v) {
+  v = String(v || '').trim();
+  if (!v) return '';
+  if (!/^https:\/\/[^\s"'<>]+$/.test(v) || v.length > 500) throw new Error('ビデオ通話のURLは https:// から始まる正しいURLを入力してください');
+  return v;
+}
+function meetingName_(u) {
+  return /zoom\.us/.test(u) ? 'Zoom' : /meet\.google\.com/.test(u) ? 'Google Meet' : /teams\.(microsoft|live)\.com/.test(u) ? 'Microsoft Teams'
+    : /webex\.com/.test(u) ? 'Webex' : /line\.me/.test(u) ? 'LINE' : 'ビデオ通話';
+}
+
+/** サイトのテンプレート（未登録の種類は初期文面） */
+function mailTpl_(s, onlyCustom) {
+  let m = {};
+  try { m = s.mailJson ? JSON.parse(s.mailJson) : {}; } catch (e) { m = {}; }
+  const o = {};
+  MAIL_KINDS.forEach(function (k) {
+    const t = m[k];
+    if (t && (t.subject || t.body)) o[k] = { subject: String(t.subject || ''), body: String(t.body || '') };
+    else if (!onlyCustom) o[k] = DEFAULT_MAILS[k];
+  });
+  return o;
+}
+
+function senderName_(s) { return String(s.brandName || s.title || APP_NAME).slice(0, 60); }
+
+/** テンプレートに予約内容を差し込む */
+function renderMail_(s, p, r, kind, opt) {
+  opt = opt || {};
+  const t = mailTpl_(s, false)[kind] || DEFAULT_MAILS.confirmed;
+  const units = p.bookingType === 'stay' || p.bookingType === 'slot' ? Math.max(1, num_(r.units, 1)) : 1;
+  const fee = num_(p.price, 0) * units * Math.max(1, num_(r.count, 1));
+  const url = opt.meetingUrl !== undefined && opt.meetingUrl !== null && opt.meetingUrl !== '' ? meetingUrl_(opt.meetingUrl) : (p.meetingUrl || '');
+  const info = opt.meetingInfo !== undefined && opt.meetingInfo !== null && opt.meetingInfo !== '' ? str_(opt.meetingInfo, 500) : (p.meetingInfo || '');
+  // ビデオ通話のURLは「確定」「利用済み」のメールだけに入れる（仮予約・お断り・キャンセルには入れない）
+  const showMeet = url && (kind === 'confirmed' || kind === 'done');
+  const meet = showMeet ? '■オンライン参加（' + meetingName_(url) + '）\n参加URL：' + url + (info ? '\n' + info : '') + '\n※このURLはご予約いただいた方専用です。他の方への共有はお控えください。' : '';
+  const vals = {
+    'お名前': r.name || '', 'サイト名': s.title || '', 'プラン': p.name || '', '日時': whenText_(p, r) || '—',
+    '人数': String(num_(r.count, 1)), '料金': fee > 0 ? '料金の目安：' + fee.toLocaleString() + '円' : '',
+    '予約番号': r.resId || '', 'ビデオ通話': meet, 'メッセージ': str_(opt.message, 2000),
+    '問い合わせ先': contactBlock_(s), '注意事項': s.notice ? '■注意事項\n' + s.notice : ''
+  };
+  const fill = function (x) { return String(x).replace(/\{([^{}]{1,10})\}/g, function (all, k) { return Object.prototype.hasOwnProperty.call(vals, k) ? vals[k] : all; }); };
+  let body = fill(t.body);
+  if (meet && t.body.indexOf('{ビデオ通話}') < 0) body += '\n\n' + meet; // 文面に差し込み位置がなくても必ず記載
+  if (t.body.indexOf('{問い合わせ先}') < 0) body += '\n\n' + vals['問い合わせ先']; // 運営者の連絡先は必ず記載
+  body += '\n\n' + MAIL_NOREPLY; // 送信専用アドレスへの返信をしないよう、必ず最後に注意書き
+  body = body.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { subject: fill(t.subject).slice(0, 200), body: body };
+}
+
+/** テンプレートを保存（空の種類は初期文面に戻る） */
+function saveMailTemplates(req) {
+  const u = auth_(req);
+  return withLock_(function () {
+    const s = ownSite_(req.siteId, u);
+    const src = req.mails || {}, o = {};
+    MAIL_KINDS.forEach(function (k) {
+      const t = src[k];
+      if (t && (String(t.subject || '').trim() || String(t.body || '').trim())) o[k] = { subject: str_(t.subject, 200), body: str_(t.body, 5000) };
+    });
+    update_('Sites', s._row, { mailJson: JSON.stringify(o), updatedAt: now_() });
+    return { mails: mailTpl_(findSite_(s.siteId), true) };
+  });
+}
+
+/** Geminiで返信メールの文面を作る（差し込み文字はそのまま残す） */
+function aiMailTemplate(req) {
+  const u = auth_(req);
+  const s = ownSite_(req.siteId, u);
+  const g = req.gemini || {};
+  const kind = MAIL_KINDS.indexOf(req.kind) >= 0 ? req.kind : 'confirmed';
+  const kindJ = { pending: '仮予約を受け付けたとき（承認制）', confirmed: '予約が確定したとき', rejected: '予約をお断りするとき', cancelled: '予約がキャンセルになったとき', done: '利用後のお礼' }[kind];
+  const tone = { polite: 'ていねいで品のある', warm: 'やわらかく温かい', casual: '親しみやすくカジュアルな', business: '簡潔でビジネスライクな' }[req.tone] || 'ていねいで温かい';
+  const prompt = '予約サイト「' + s.title + '」（業種：' + (s.industry || 'その他') + '）から予約者へ送る返信メールの件名と本文を、' + tone + '日本語で作成してください。\n' +
+    '場面：' + kindJ + '\n' + (req.notes ? '運営者の要望・入れたい内容：' + str_(req.notes, 1500) + '\n' : '') +
+    '規則：\n' +
+    '・次の差し込み文字を、波かっこごと正確にそのまま使う（実際の値に置き換えない）：{お名前} {サイト名} {プラン} {日時} {人数} {料金} {予約番号} {メッセージ} {問い合わせ先} {注意事項}' +
+    (kind === 'confirmed' || kind === 'done' ? ' {ビデオ通話}' : '') + '\n' +
+    '・本文は「{お名前} 様」から始める。予約内容（プラン・日時・人数・予約番号）を分かりやすく載せる。\n' +
+    (kind === 'confirmed' ? '・{ビデオ通話} をご予約内容の下に1行で置く（オンライン参加の案内とURLが自動で入る。URLや会議IDを自分で書かない）。\n' : '・ビデオ通話のURLや会議IDは書かない。\n') +
+    '・運営者が個別に書く一言用に {メッセージ} を1か所入れる。\n' +
+    '・日付・時刻・金額・URL・電話番号・住所などの具体的な事実を勝手に作らない（必要な情報は差し込み文字で表す）。\n' +
+    '・誇張や断定的な効果の表現はしない。本文は400字程度まで。\n' +
+    '・{問い合わせ先} を本文の最後のほうに置き、問い合わせは運営者へ直接するよう案内する（運営者の連絡先は自動で入る）。\n' +
+    '・「このメールに返信してください」とは書かない（送信専用アドレスのため返信できない。返信不可の注意書きは自動で付く）。\n' +
+    '・本文の最後の行は「' + MAIL_FOOT + '」にする。';
+  const text = generate_([{ text: prompt }], {
+    model: modelFor_(g.mode, 'write', u), thinking: thinkingLevel_(g.level), temperature: 0.6, purpose: 'mail',
+    schema: { type: 'OBJECT', properties: { subject: { type: 'STRING' }, body: { type: 'STRING' } }, required: ['subject', 'body'] }
+  });
+  let d;
+  try { d = JSON.parse(text); } catch (e) { throw new Error('AIの作成結果を読み取れませんでした。もう一度お試しください'); }
+  let body = String(d.body || '').trim();
+  if (body.indexOf(MAIL_FOOT) < 0) body += '\n\n' + MAIL_FOOT;
+  return { subject: str_(d.subject, 200), body: str_(body, 5000) };
+}
+
+/** 予約管理：送信前に実際のメールを確認 */
+function previewMail(req) {
+  const u = auth_(req);
+  const r = rows_('Reservations').filter(function (x) { return x.resId === req.resId; })[0];
+  if (!r) throw new Error('予約が見つかりません');
+  const s = ownSite_(r.siteId, u);
+  const p = rows_('Plans').filter(function (x) { return x.planId === r.planId; })[0] || {};
+  const kind = MAIL_KINDS.indexOf(req.status) >= 0 ? req.status : 'confirmed';
+  const m = renderMail_(s, p, r, kind, { message: req.message, meetingUrl: req.meetingUrl, meetingInfo: req.meetingInfo });
+  return { to: r.email, from: senderName_(s) + ' <' + mailFrom_() + '>', replyTo: replyTo_(s), subject: m.subject, body: m.body };
 }
 
 /* =========================================================

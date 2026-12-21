@@ -140,6 +140,7 @@
         <button class="tab active" data-tab="basic">基本情報</button>
         <button class="tab" data-tab="plans">予約枠</button>
         <button class="tab" data-tab="media">地図・映像・音声</button>
+        <button class="tab" data-tab="mail">✉️ 返信メール</button>
         <button class="tab" data-tab="visibility">公開範囲・共有</button>
       </div>
 
@@ -397,6 +398,21 @@
             <div class="pf-body">
               <h4>お客様への説明・写真 <span class="muted small">（任意）</span></h4>
               <div id="extraFields" class="two-col"></div>
+              <div class="online-box">
+                <span class="field-label">🎥 オンライン（ビデオ通話）で行う場合 <span class="muted small">（任意）</span></span>
+                <div class="input-row">
+                  <input name="meetingUrl" type="url" placeholder="https://zoom.us/j/… / https://meet.google.com/…" maxlength="500">
+                </div>
+                <div class="quick">
+                  <span class="quick-label">会議URLを作る：</span>
+                  <a class="chip" href="https://meet.new" target="_blank" rel="noopener">Google Meet</a>
+                  <a class="chip" href="https://zoom.us/meeting/schedule" target="_blank" rel="noopener">Zoom</a>
+                  <a class="chip" href="https://teams.live.com/" target="_blank" rel="noopener">Teams</a>
+                  <span class="muted small" id="meetKind"></span>
+                </div>
+                <label>ミーティングID・パスコードなど<input name="meetingInfo" maxlength="500" placeholder="例：ミーティングID 123 456 7890 ／ パスコード abc123"></label>
+                <p class="muted small">🔒 このURLは<b>公開ページには表示されません</b>。予約が<b>確定</b>したお客様へのメール（「返信メール」の {ビデオ通話}）にだけ記載されます。</p>
+              </div>
               <label>説明
                 <div class="voice-field">
                   <textarea name="description" id="planDesc" rows="3" placeholder="内容・持ち物・注意など"></textarea>
@@ -474,6 +490,43 @@
       </div>
 
       <!-- 公開範囲・共有 -->
+      <div class="tab-pane card hidden" data-pane="mail">
+        <h3>✉️ 予約者への返信メール</h3>
+        <p class="muted small">予約の受付・確定・お断りなどのときに、予約者へ自動で送るメールの文面です。<b>{お名前}</b> などの差し込み文字は、送るときに実際の内容に置き換わります。空欄の場面は初期の文面で送ります。</p>
+        <div class="chips" id="mailKinds">
+          <button type="button" class="chip" data-mk="pending">📝 仮予約を受付（承認制）</button>
+          <button type="button" class="chip active" data-mk="confirmed">✅ 予約が確定</button>
+          <button type="button" class="chip" data-mk="rejected">🙇 お断り</button>
+          <button type="button" class="chip" data-mk="cancelled">↩️ キャンセル</button>
+          <button type="button" class="chip" data-mk="done">🙏 利用後のお礼</button>
+        </div>
+        <div class="mail-ai">
+          <b>✨ Geminiで文面を作る</b>
+          <div class="two-col">
+            <label>雰囲気<select id="mailTone">
+              <option value="polite">ていねい・品よく</option><option value="warm" selected>やわらか・温かく</option>
+              <option value="casual">親しみやすく・カジュアル</option><option value="business">簡潔・ビジネス</option></select></label>
+            <label>入れたいこと（任意）
+              <div class="voice-field"><textarea id="mailNotes" rows="2" placeholder="例：オンライン参加の方は開始5分前に入室、雨天時の連絡方法、駐車場の案内など"></textarea>
+              <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="mailNotes">🎙️ 音声入力</button></div></div>
+            </label>
+          </div>
+          <button type="button" class="btn ai" id="mailAiBtn">✨ この場面の文面をGeminiで作成</button>
+        </div>
+        <label>件名<input id="mailSubject" maxlength="200"></label>
+        <label>本文
+          <textarea id="mailBody" rows="14"></textarea>
+        </label>
+        <div class="quick" id="mailVars"><span class="quick-label">差し込み文字（タップで挿入）：</span></div>
+        <p class="muted small" id="mailMeetNote">🎥 <b>{ビデオ通話}</b> には、予約枠に登録したオンライン参加URL（Zoom・Google Meetなど）が入ります。<b>確定・お礼のメールだけ</b>に入り、本文に書いていなくても自動で最後に追加されます。</p>
+        <p class="muted small">📮 メールは<b>送信専用アドレス</b>から届きます。どの文面にも、最後に「このメールには返信できません。お問い合わせは運営者へ」という注意書きと、<b>{問い合わせ先}</b>（「設定」→「運営者紹介」の電話・メール・受付時間と、基本情報のお問い合わせ先）が自動で入ります。運営者紹介にメールを登録すると、誤って返信されたときもそのアドレスに届きます。</p>
+        <div class="row-gap">
+          <button type="button" class="btn ghost" id="mailPreviewBtn">👀 プレビュー</button>
+          <button type="button" class="btn ghost" id="mailResetBtn">↩️ この場面を初期の文面に戻す</button>
+          <button type="button" class="btn primary" id="mailSaveBtn">💾 返信メールを保存</button>
+        </div>
+      </div>
+
       <div class="tab-pane card hidden" data-pane="visibility">
         <h3>公開範囲</h3>
         <div class="vis-options" id="visOptions">

@@ -418,7 +418,8 @@
   async function openEditor(siteId) {
     try {
       const d = await api('getSite', { siteId });
-      state.site = d.site; state.plans = d.plans; state.allow = [];
+      state.site = d.site; state.plans = d.plans; state.allow = []; state.mailDefaults = d.mailDefaults || state.mailDefaults;
+      state.mailContact = d.mailContact || ''; state.mailNoreply = d.mailNoreply || ''; state.mailReplyTo = d.mailReplyTo || '';
       renderEditor();
       if (d.site.visibility === 'selected') loadAllow();
     } catch (e) { toast(e.message, 'error'); }
@@ -447,6 +448,7 @@
     state.site.gallery = Array.isArray(s.gallery) ? s.gallery : [];
     state.editorCalDate = ''; state.editorCalMonth = ''; setEditorPlanMode('list');
     renderGalleryEditor();
+    initMailEditor();
     $('#siteContact').value = s.contact || '';
     $('#siteNotice').value = s.notice || '';
     $('#siteAddress').value = s.address || '';
@@ -593,6 +595,7 @@
     $('#voiceStop').onclick = () => voice.stop();
 
     bindPlans();
+    bindMailEditor();
     bindMedia();
     bindVisibility();
   }
@@ -789,7 +792,7 @@
       closedWeekdays: $$('#closedWd input').filter((c) => c.checked).map((c) => c.value).join(','),
       acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: n(f.cutoffHours.value), maxTotal: n(f.maxTotal.value),
       description: f.description.value.trim(), imageUrl: f.imageUrl.value, status: f.closed.checked ? 'closed' : 'open', reserved: 0,
-      acceptMode: f.acceptMode.value
+      acceptMode: f.acceptMode.value, meetingUrl: f.meetingUrl.value.trim(), meetingInfo: f.meetingInfo.value.trim()
     };
   }
 
@@ -821,6 +824,8 @@
     $('#minmaxHint').textContent = type === 'fixed' ? '' : type === 'slot'
       ? `1回の予約で ${p.minUnits * L}分（${p.minUnits}枠）〜 ${p.maxUnits ? `${p.maxUnits * L}分（${p.maxUnits}枠）` : '受付終了まで'} 利用できます。`
       : `1回の予約で ${p.minUnits}${u} 〜 ${p.maxUnits ? p.maxUnits + u : '何泊でも'} 予約できます。`;
+    // ビデオ通話
+    $('#meetKind').textContent = p.meetingUrl ? `✅ ${meetName(p.meetingUrl)} のURLとして確定メールに記載します` : '';
     // 受付方法（サイトの現在の設定を表示）
     const siteMode = $('#siteAccept')?.value || state.site?.acceptMode || 'instant';
     $('#amSiteNow').textContent = `現在：${siteMode === 'approval' ? '承認制' : '即時確定'}（基本情報で変更）`;
@@ -836,7 +841,7 @@
         ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="">` : ''}
         <div class="b">
           <b>${esc(p.name || '（プラン名）')}</b>
-          ${BT_BADGE[type] ? `<span class="bt-badge">${BT_BADGE[type]}</span>` : ''}${appr ? '<span class="bt-badge appr">✋ 承認制</span>' : ''}
+          ${BT_BADGE[type] ? `<span class="bt-badge">${BT_BADGE[type]}</span>` : ''}${appr ? '<span class="bt-badge appr">✋ 承認制</span>' : ''}${p.meetingUrl ? '<span class="bt-badge online">🎥 オンライン</span>' : ''}
           <span class="meta">📅 ${esc(planWhen(p))}</span>
           ${at ? `<span class="meta">🕘 ${esc(at)}</span>` : ''}
           <span class="price">${priceText(p)}</span>
@@ -963,6 +968,7 @@
     f.cutoffHours.value = ch;
     f.maxTotal.value = num(p.maxTotal);
     $$('#amOptions input').forEach((r) => (r.checked = r.value === (p.acceptMode || '')));
+    f.meetingUrl.value = p.meetingUrl || ''; f.meetingInfo.value = p.meetingInfo || '';
     f.slotsPerHour.value = String(Number(p.slotsPerHour) || 1);
     f.minUnits.value = Math.max(1, Number(p.minUnits) || 1);
     f.maxUnits.value = Number(p.maxUnits) || 0;
@@ -1014,7 +1020,7 @@
           ${acceptText(p) ? `<span class="muted small">🕘 ${esc(acceptText(p))}</span>` : ''}
           <span class="muted small">${BT_BADGE[p.bookingType] || ''} ${esc(planWhen(p))} ／ ${priceText(p)}</span>
           <span class="avail-line"><span class="avail ${a.cls}">${a.mark} ${a.label}</span>${seatBar(p, true)}</span>
-          <span class="plan-sum">${planSentence(p)}${p.acceptMode === 'approval' ? ' ✋<b>承認制</b>' : p.acceptMode === 'instant' ? ' ⚡<b>即時確定</b>' : ''}</span>
+          <span class="plan-sum">${p.meetingUrl ? `🎥<b>${esc(meetName(p.meetingUrl))}</b> ` : ''}${planSentence(p)}${p.acceptMode === 'approval' ? ' ✋<b>承認制</b>' : p.acceptMode === 'instant' ? ' ⚡<b>即時確定</b>' : ''}</span>
         </div>
         ${state.editingPlanId === p.planId ? '<span class="editing-tag">編集中</span>' : ''}
         <button class="btn ghost small" data-pedit="${p.planId}">編集</button>
@@ -1048,8 +1054,9 @@
         endDate: f.endDate.value, slotsPerHour: f.slotsPerHour.value, minUnits: f.minUnits.value, maxUnits: f.maxUnits.value,
         closedWeekdays: $$('#closedWd input').filter((c) => c.checked).map((c) => c.value).join(','),
         acceptFrom: f.acceptFrom.value, acceptUntil: f.acceptUntil.value, cutoffHours: f.cutoffHours.value, maxTotal: f.maxTotal.value,
-        acceptMode: f.acceptMode.value
+        acceptMode: f.acceptMode.value, meetingUrl: f.meetingUrl.value.trim(), meetingInfo: f.meetingInfo.value.trim()
       };
+      if (plan.meetingUrl && !/^https:\/\/\S+$/.test(plan.meetingUrl)) { toast('ビデオ通話のURLは https:// から始まるURLを入れてください', 'error'); return; }
       if (plan.acceptFrom && plan.acceptUntil && plan.acceptUntil <= plan.acceptFrom) { toast('受付締切日時は受付開始日時より後にしてください', 'error'); return; }
       try {
         await api('savePlan', { plan }, { loadingText: '保存中…' });
@@ -1314,6 +1321,7 @@
         <span class="small">${esc(r.when || (fmtDate(r.date) + ' ' + r.startTime))} ／ ${esc(r.name)} 様 ／ ${r.count}名</span>
         <span class="small muted">📧 <a href="mailto:${esc(r.email)}">${esc(r.email)}</a>${r.phone ? ` ／ 📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a>` : ''}</span>
         ${r.memo ? `<span class="small">📝 ${esc(r.memo)}</span>` : ''}
+        ${r.meetingUrl ? `<span class="small">🎥 ${esc(meetName(r.meetingUrl))}：<a href="${esc(r.meetingUrl)}" target="_blank" rel="noopener">${esc(r.meetingUrl)}</a></span>` : ''}
         <div class="row-gap">
           ${r.status === 'pending' ? `<button class="btn primary small" data-st="confirmed" data-id="${r.resId}">承認して確定</button><button class="btn danger small" data-st="rejected" data-id="${r.resId}">お断り</button>` : ''}
           ${r.status === 'confirmed' ? `<button class="btn ghost small" data-st="done" data-id="${r.resId}">利用済みにする</button><button class="btn danger small" data-st="cancelled" data-id="${r.resId}">キャンセル</button>` : ''}
@@ -1329,9 +1337,8 @@
     }));
     $('#resList').onclick = async (e) => {
       const b = e.target.closest('[data-st]'); if (!b) return;
-      const notify = confirm('予約者にメールで通知しますか？\n（OK＝通知する／キャンセル＝通知しない）');
-      try { await api('updateReservation', { resId: b.dataset.id, status: b.dataset.st, notify }); toast('更新しました', 'ok'); await loadResList(); }
-      catch (err) { toast(err.message, 'error'); }
+      const r = state.resList.find((x) => x.resId === b.dataset.id);
+      if (r) openResStatus(r, b.dataset.st);
     };
     $('#resCsvBtn').onclick = () => {
       if (!state.resList.length) return toast('データがありません');
@@ -1765,7 +1772,7 @@
         ${d.isOwner ? `<button class="btn ghost small owner-edit" data-pedit-pub="${p.planId}">✏️ この予約枠を編集（今の設定を表示）</button>` : ''}
         <div class="b">
           <b>${esc(p.name)}</b>
-          ${BT_BADGE[p.bookingType] ? `<span class="bt-badge">${BT_BADGE[p.bookingType]}</span>` : ''}${planApproval(p, d.site) ? '<span class="bt-badge appr">✋ 承認制（仮予約）</span>' : ''}
+          ${BT_BADGE[p.bookingType] ? `<span class="bt-badge">${BT_BADGE[p.bookingType]}</span>` : ''}${planApproval(p, d.site) ? '<span class="bt-badge appr">✋ 承認制（仮予約）</span>' : ''}${p.online ? '<span class="bt-badge online">🎥 オンライン参加（URLは確定メールでお知らせ）</span>' : ''}
           <span class="meta">📅 ${esc(planWhen(p))}${!isRange(p) && p.durationMin ? ` ／ ⏱ ${p.durationMin}分` : ''}</span>
           ${acceptText(p) ? `<span class="meta">🕘 ${esc(acceptText(p))}</span>` : ''}
           ${extra}
@@ -1942,6 +1949,124 @@
     const m = plansByDay(plans), today = todayStr();
     const days = Object.keys(m).filter((d) => d >= today).sort();
     return days.find((d) => m[d].some((p) => (availOnDay(p, d) || { rank: 0 }).rank >= 2)) || days[0] || '';
+  }
+
+  /* ---------- 返信メール ---------- */
+  const MAIL_VARS = ['お名前', 'サイト名', 'プラン', '日時', '人数', '料金', '予約番号', 'ビデオ通話', 'メッセージ', '問い合わせ先', '注意事項'];
+  const meetName = (u) => (/zoom\.us/.test(u) ? 'Zoom' : /meet\.google\.com/.test(u) ? 'Google Meet' : /teams\.(microsoft|live)\.com/.test(u) ? 'Microsoft Teams' : /webex\.com/.test(u) ? 'Webex' : 'ビデオ通話');
+
+  function initMailEditor() {
+    state.mailKind = 'confirmed';
+    state.mails = JSON.parse(JSON.stringify(state.site?.mails || {}));
+    $$('#mailKinds [data-mk]').forEach((c) => c.classList.toggle('active', c.dataset.mk === 'confirmed'));
+    showMailKind();
+  }
+  function mailDefault(k) { return (state.mailDefaults || {})[k] || { subject: '', body: '' }; }
+  function showMailKind() {
+    const k = state.mailKind;
+    const t = state.mails[k] || mailDefault(k);
+    $('#mailSubject').value = t.subject || ''; $('#mailBody').value = t.body || '';
+    $('#mailMeetNote').classList.toggle('hidden', !(k === 'confirmed' || k === 'done'));
+    $$('#mailKinds [data-mk]').forEach((c) => c.classList.toggle('custom', !!state.mails[c.dataset.mk]));
+  }
+  function keepMailKind() {
+    const k = state.mailKind, d = mailDefault(k);
+    const sub = $('#mailSubject').value, body = $('#mailBody').value;
+    if (sub === d.subject && body === d.body) delete state.mails[k]; else state.mails[k] = { subject: sub, body };
+  }
+  /** 差し込み文字を見本の値で置き換え（プレビュー用） */
+  function sampleMail(t, k) {
+    const s = state.site || {};
+    const p = state.plans?.find((x) => x.meetingUrl) || state.plans?.[0] || { name: 'サンプルプラン' };
+    const meet = (k === 'confirmed' || k === 'done') ? (p.meetingUrl ? `■オンライン参加（${meetName(p.meetingUrl)}）\n参加URL：${p.meetingUrl}${p.meetingInfo ? '\n' + p.meetingInfo : ''}\n※このURLはご予約いただいた方専用です。他の方への共有はお控えください。` : '（オンラインの予約枠のときだけ、ここに参加URLが入ります）') : '';
+    const v = { お名前: '山田 花子', サイト名: s.title || '', プラン: p.name, 日時: planWhen(p) || '1/10(日) 14:00〜16:00', 人数: '2', 料金: p.price ? `料金の目安：${(p.price * 2).toLocaleString()}円` : '',
+      予約番号: 'R0123ABCD', ビデオ通話: meet, メッセージ: '（予約管理で送るときに書く一言がここに入ります）', 問い合わせ先: state.mailContact || '■お問い合わせ先（予約サイト運営者）', 注意事項: s.notice ? '■注意事項\n' + s.notice : '' };
+    const fill = (x) => String(x || '').replace(/\{([^{}]{1,10})\}/g, (a, key) => (key in v ? v[key] : a));
+    let body = fill(t.body);
+    if (meet && !String(t.body).includes('{ビデオ通話}') && p.meetingUrl) body += '\n\n' + meet;
+    if (!String(t.body).includes('{問い合わせ先}')) body += '\n\n' + v.問い合わせ先;
+    if (state.mailNoreply) body += '\n\n' + state.mailNoreply;
+    return { subject: fill(t.subject), body: body.replace(/\n{3,}/g, '\n\n').trim() };
+  }
+  function insertAtCursor(el, text) {
+    const a = el.selectionStart ?? el.value.length, b = el.selectionEnd ?? el.value.length;
+    el.value = el.value.slice(0, a) + text + el.value.slice(b);
+    el.focus(); el.selectionStart = el.selectionEnd = a + text.length;
+  }
+  function bindMailEditor() {
+    $('#mailVars').insertAdjacentHTML('beforeend', MAIL_VARS.map((v) => `<button type="button" class="chip" data-var="${v}">{${v}}</button>`).join(''));
+    let lastField = $('#mailBody');
+    ['#mailSubject', '#mailBody'].forEach((id) => $(id).addEventListener('focus', () => (lastField = $(id))));
+    $('#mailVars').onclick = (e) => { const b = e.target.closest('[data-var]'); if (b) insertAtCursor(lastField, `{${b.dataset.var}}`); };
+    $('#mailKinds').onclick = (e) => {
+      const b = e.target.closest('[data-mk]'); if (!b) return;
+      keepMailKind(); state.mailKind = b.dataset.mk;
+      $$('#mailKinds [data-mk]').forEach((c) => c.classList.toggle('active', c === b));
+      showMailKind();
+    };
+    $('#mailResetBtn').onclick = () => { delete state.mails[state.mailKind]; showMailKind(); toast('初期の文面に戻しました（保存で確定）'); };
+    $('#mailPreviewBtn').onclick = () => {
+      keepMailKind();
+      const m = sampleMail({ subject: $('#mailSubject').value, body: $('#mailBody').value }, state.mailKind);
+      openModal(`<h2>👀 メールのプレビュー</h2><p class="muted small">見本の値で表示しています。</p>
+        <div class="mail-preview"><div class="mp-head"><span class="muted small">差出人：</span>${esc(state.site.brandName || state.site.title || '')}（送信専用）　<span class="muted small">返信先：</span>${esc(state.mailReplyTo || '（運営者紹介にメールを登録すると設定されます）')}<br><span class="muted small">件名：</span><b>${esc(m.subject)}</b></div><pre>${esc(m.body)}</pre></div>`);
+    };
+    $('#mailAiBtn').onclick = async () => {
+      if (!(await ensureSaved())) return;
+      try {
+        const r = await api('aiMailTemplate', { siteId: state.site.siteId, kind: state.mailKind, tone: $('#mailTone').value, notes: $('#mailNotes').value.trim(), gemini: geminiPrefs() }, { loadingText: 'Geminiが文面を作成中…' });
+        $('#mailSubject').value = r.subject; $('#mailBody').value = r.body; keepMailKind(); showMailKind();
+        toast('文面を作成しました。内容を確認して「保存」してください', 'ok');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    $('#mailSaveBtn').onclick = async () => {
+      if (!(await ensureSaved())) return;
+      if (voice.active) voice.stop();
+      keepMailKind();
+      try {
+        const r = await api('saveMailTemplates', { siteId: state.site.siteId, mails: state.mails }, { loadingText: '保存中…' });
+        state.site.mails = r.mails; state.mails = JSON.parse(JSON.stringify(r.mails)); showMailKind();
+        toast('返信メールを保存しました', 'ok');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  }
+
+  /** 予約管理：状態を変えてメールを送る（プレビュー・一言・ビデオ通話URL） */
+  function openResStatus(r, status) {
+    const label = { confirmed: '承認して確定', rejected: 'お断り', cancelled: 'キャンセル', done: '利用済みにする' }[status] || status;
+    const meetOk = status === 'confirmed' || status === 'done';
+    openModal(`<h2>${esc(label)}</h2>
+      <p><b>${esc(r.planName)}</b><br><span class="muted small">${esc(r.when || '')} ／ ${esc(r.name)} 様 ／ ${r.count}名</span></p>
+      <label class="check"><input type="checkbox" id="rsNotify" checked> 予約者にメールで知らせる（${esc(r.email)}）</label>
+      <div id="rsMailArea">
+        <label>一言メッセージ（{メッセージ} に入ります・任意）
+          <div class="voice-field"><textarea id="rsMsg" rows="3" maxlength="2000"></textarea>
+          <div class="field-tools"><button type="button" class="btn ghost small mic-btn" data-target="rsMsg">🎙️ 音声入力</button></div></div></label>
+        ${meetOk ? `<label>🎥 ビデオ通話URL（この予約だけ変える場合）<input id="rsMeet" type="url" placeholder="${esc(r.meetingUrl || 'https://…（空欄なら予約枠のURL）')}"></label>
+          <label>ミーティングID・パスコードなど（この予約だけ）<input id="rsMeetInfo" placeholder="${esc(r.meetingInfo || '空欄なら予約枠の内容')}"></label>` : ''}
+        <button type="button" class="btn ghost small" id="rsPreview">👀 送るメールを確認</button>
+        <div id="rsPreviewBox"></div>
+      </div>
+      <button class="btn primary block mt" id="rsGo">${esc(label)}する</button>`);
+    const opts = () => ({ resId: r.resId, status, message: $('#rsMsg').value.trim(), meetingUrl: $('#rsMeet')?.value.trim() || '', meetingInfo: $('#rsMeetInfo')?.value.trim() || '' });
+    $('#rsNotify').onchange = (e) => $('#rsMailArea').classList.toggle('hidden', !e.target.checked);
+    $('#rsPreview').onclick = async () => {
+      const o = opts();
+      if (o.meetingUrl && !/^https:\/\/\S+$/.test(o.meetingUrl)) { toast('URLは https:// から始めてください', 'error'); return; }
+      try {
+        const m = await api('previewMail', o, { loadingText: 'メールを作成中…' });
+        $('#rsPreviewBox').innerHTML = `<div class="mail-preview"><div class="mp-head"><span class="muted small">宛先：</span>${esc(m.to)}　<span class="muted small">差出人：</span>${esc(m.from)}（送信専用）<br><span class="muted small">返信先：</span>${esc(m.replyTo || '（なし）')}<br><span class="muted small">件名：</span><b>${esc(m.subject)}</b></div><pre>${esc(m.body)}</pre></div>`;
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    $('#rsGo').onclick = async () => {
+      const o = opts();
+      if (o.meetingUrl && !/^https:\/\/\S+$/.test(o.meetingUrl)) { toast('URLは https:// から始めてください', 'error'); return; }
+      if (voice.active) voice.stop();
+      try {
+        await api('updateReservation', { ...o, notify: $('#rsNotify').checked }, { loadingText: '更新中…' });
+        closeModal(); toast($('#rsNotify')?.checked === false ? '更新しました' : '更新して、メールを送りました', 'ok'); await loadResList();
+      } catch (err) { toast(err.message, 'error'); }
+    };
   }
 
   /* ---------- 時間割（週・日） ---------- */

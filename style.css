@@ -583,3 +583,17 @@ details.auto-stop[open] > summary b::after { content: ' ▲'; }
 .am-opt:has(input:checked) { border-color: var(--primary); background: var(--primary-50); box-shadow: 0 0 0 2px var(--primary); }
 .am-opt small { display: block; color: var(--muted); font-weight: 400; font-size: .76rem; }
 .bt-badge.appr { background: #fff3dc; color: #a26200; margin-left: 4px; }
+
+/* ===== v1.10.0：返信メール・ビデオ通話 ===== */
+.mail-ai { border: 1px dashed var(--primary); background: var(--primary-50); border-radius: 12px; padding: 10px 12px; margin: 6px 0 14px; }
+.mail-ai > b { display: block; margin-bottom: 6px; }
+#mailKinds .chip.custom::after { content: ' ●'; color: #e7a419; font-size: .7rem; }
+#mailKinds .chip.active.custom::after { color: #fff; }
+#mailBody { font-family: inherit; line-height: 1.7; }
+.mail-preview { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 10px; }
+.mp-head { background: #f6f8f7; padding: 8px 12px; font-size: .88rem; border-bottom: 1px solid var(--line); }
+.mail-preview pre { white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: .88rem; line-height: 1.7; margin: 0; padding: 12px; max-height: 50vh; overflow-y: auto; }
+.online-box { border: 1px solid #cfe0f5; background: #f5f9ff; border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; }
+.online-box .quick { margin: 6px 0 10px; }
+.online-box a.chip { text-decoration: none; color: inherit; }
+.bt-badge.online { background: #e6f0ff; color: #2456a6; margin-left: 4px; }

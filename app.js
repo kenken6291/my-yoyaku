@@ -252,7 +252,8 @@
    * 認証
    * ========================================================= */
   function bindAuth() {
-    $$('[data-pane]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showAuth(a.dataset.pane); }));
+    // ログイン画面内のリンクだけに限定（編集画面のタブ枠 data-pane を巻き込まないように）
+    $$('#view-auth a[data-pane]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showAuth(a.dataset.pane); }));
 
     $('#agreeCheck').addEventListener('change', (e) => { $('#registerBtn').disabled = !e.target.checked; });
 
